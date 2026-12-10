@@ -179,6 +179,23 @@ for (let i = 0; i < 3; i = i + 1) {
 Still missing: general pointers (`&x` / `*p`), array parameters/returns, a standard
 library, and a module system. Default optimization is `-O1`; `-O0`..`-O3` selectable.
 
+### Conversions
+
+`to_<type>(x)` converts between the built-in types:
+
+```
+let a: i32 = 7;
+print(to_i64(a) + 1);       // 8
+print(to_i64(3.9));         // 3            (toward zero)
+print(to_i32(5000000000));  // 705032704    (low 32 bits)
+print(to_f64(3) / 2.0);     // 1.5
+print(to_str(123) + "!");   // 123!
+print(to_bool(0));          // false
+```
+
+`f64 -> integer` saturates: values outside the integer range clamp to its bounds and NaN
+becomes 0, instead of invoking the undefined behaviour that `fptosi` alone would.
+
 ### String memory
 
 Strings are **arena-allocated and never freed by the program**: concatenation takes its bytes

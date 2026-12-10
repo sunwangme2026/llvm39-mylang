@@ -550,8 +550,10 @@ class Codegen {
 public:
     explicit Codegen(const std::string& module_name, bool repl = false,
                      std::vector<std::string>* slot_names = nullptr,
-                     std::map<std::string, int>* slot_index = nullptr)
-        : repl_(repl), slot_names_ext_(slot_names), slot_index_ext_(slot_index) {
+                     std::map<std::string, int>* slot_index = nullptr,
+                     bool host_print = false)
+        : repl_(repl), host_print_mode_(host_print), slot_names_ext_(slot_names),
+          slot_index_ext_(slot_index) {
         ctx_ = LLVMContextCreate();
         mod_ = LLVMModuleCreateWithNameInContext(module_name.c_str(), ctx_);
         builder_ = LLVMCreateBuilderInContext(ctx_);
@@ -576,7 +578,7 @@ public:
         LLVMSetLinkage(fmt_, LLVMPrivateLinkage);
         LLVMSetUnnamedAddr(fmt_, 1);
 
-        if (repl_) {
+        if (repl_ || host_print_mode_) {
             // 打印走宿主导出函数，避免 JIT 里的 printf 用到别的 CRT 缓冲
             LLVMTypeRef params[1] = {i64_};
             host_print_ = LLVMAddFunction(
@@ -733,6 +735,7 @@ public:
 
 private:
     bool repl_ = false;
+    bool host_print_mode_ = false;   // JIT: print 走宿主，避开 msvcrt 的 printf 缓冲
     LLVMValueRef vars_arg_ = nullptr;                   // REPL: i64* 参数
     std::vector<std::string>* slot_names_ext_ = nullptr;  // 宿主持有的槽位表
     std::map<std::string, int>* slot_index_ext_ = nullptr;
@@ -809,7 +812,7 @@ private:
             if (s->name == "__expr__") {
                 // 裸表达式：值需要打印出来
             }
-            if (repl_) {
+            if (repl_ || host_print_mode_) {
                 LLVMValueRef call_args[1] = {val};
                 LLVMBuildCall(builder_, host_print_, call_args, 1, "");
                 break;
@@ -1061,7 +1064,7 @@ void RunRepl() {
             continue;
         }
 
-        Codegen cg("repl", /*repl=*/true, &names, &slots);
+        Codegen cg("repl", /*repl=*/true, &names, &slots, /*host_print=*/true);
         try {
             Lexer lexer(line);
             Parser parser(lexer.Scan(), /*lenient=*/true);
@@ -1141,7 +1144,10 @@ int main(int argc, char** argv) {
     std::vector<StmtPtr> program = parser.ParseProgram();
 
     // IR
-    Codegen cg(input);
+    // JIT 用宿主导出函数打印（JIT 里的 printf 会解析到 msvcrt 的旧版，缓冲独立）；
+    // AOT / emit-ir 必须用 printf：生成出来的 exe 里没有宿主函数。
+    const bool jit_mode = (cmd == "run");
+    Codegen cg(input, /*repl=*/false, nullptr, nullptr, /*host_print=*/jit_mode);
     cg.DeclareFunctions(parser.functions());
     for (const FnDecl& fn : parser.functions()) cg.EmitFunction(fn);
     cg.EmitProgram(program);

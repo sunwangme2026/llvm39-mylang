@@ -130,6 +130,24 @@ fn pick(a: ptr<i64>, b: ptr<i64>) -> ptr<i64> {
 }
 `
 
+Literals and heap allocation:
+
+`
+struct Point { x: i64, y: i64 }
+
+let p: Point = Point { x: 3, y: 4 };
+let a: [4]i64 = [1, 2, 3, 4];
+
+let h: ptr<Point> = alloc(1);   // element size computed by the compiler
+h.x = 5;
+free(h);
+`
+
+lloc(n) allocates 
+ elements of the pointee type; the type comes from context, so
+there are no casts. ree(p) releases it. Pointer arithmetic and arrays of structs are
+not implemented yet.
+
 Still missing: general pointers (`&x` / `*p`), array parameters/returns, a standard
 library, and a module system. Default optimization is `-O1`; `-O0`..`-O3` selectable.
 

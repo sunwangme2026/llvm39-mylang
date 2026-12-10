@@ -537,6 +537,23 @@ private:
             e->col = Cur().col;
             e->name = toks_[at_++].text;
             e->kind = Expr::Var;
+            // 结构体字面量：Point { x: 1, y: 2 }
+            if (FindStruct(e->name) && Cur().kind == Tok::LBrace) {
+                ++at_;   // '{'
+                auto lit = std::make_unique<Expr>();
+                lit->kind = Expr::StructLit;
+                lit->line = e->line;
+                lit->col = e->col;
+                lit->name = e->name;
+                while (Cur().kind != Tok::RBrace) {
+                    lit->names.push_back(Expect(Tok::Ident, "a field name").text);
+                    Expect(Tok::Colon, "':'");
+                    lit->args.push_back(ParseExpr());
+                    if (!Accept(Tok::Comma)) break;
+                }
+                Expect(Tok::RBrace, "'}'");
+                return lit;
+            }
             while (Cur().kind == Tok::LBracket) {      // 下标 a[i]
                 const Token bracket = toks_[at_++];
                 auto idx = std::make_unique<Expr>();
@@ -577,6 +594,19 @@ private:
             ExprPtr e = ParseExpr();
             Expect(Tok::RParen, "')'");
             return e;
+        }
+        if (Cur().kind == Tok::LBracket) {
+            const Token bracket = toks_[at_++];
+            auto lit = std::make_unique<Expr>();
+            lit->kind = Expr::ArrayLit;
+            lit->line = bracket.line;
+            lit->col = bracket.col;
+            while (Cur().kind != Tok::RBracket) {
+                lit->args.push_back(ParseExpr());
+                if (!Accept(Tok::Comma)) break;
+            }
+            Expect(Tok::RBracket, "']'");
+            return lit;
         }
         g_diag.Fail(Cur().line, Cur().col, "expected an expression");
     }

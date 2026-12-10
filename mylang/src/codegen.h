@@ -48,6 +48,20 @@ public:
         print_f64_ = decl("mylang_print_f64", dbl_ty);
         print_bool_ = decl("mylang_print_bool", i32_);   // bool 零扩展成 i32 传入
         print_str_ = decl("mylang_print_str", i8ptr_);
+
+        // 内存：i8* mylang_alloc(i64) / void mylang_free(i8*)
+        LLVMTypeRef alloc_params[1] = {i64_};
+        alloc_ = LLVMAddFunction(mod_, "mylang_alloc",
+                                 LLVMFunctionType(i8ptr_, alloc_params, 1, 0));
+        LLVMTypeRef free_params[1] = {i8ptr_};
+        free_ = LLVMAddFunction(mod_, "mylang_free",
+                                LLVMFunctionType(void_ty, free_params, 1, 0));
+
+        // 计算元素大小用（x86-64 Windows）
+        const char* dl = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-"
+                         "n8:16:32:64-S128";
+        LLVMSetDataLayout(mod_, dl);
+        target_data_ = LLVMCreateTargetData(dl);
         null_fail_ = LLVMAddFunction(
             mod_, "mylang_null_fail",
             LLVMFunctionType(LLVMVoidTypeInContext(ctx_), nullptr, 0, 0));
@@ -487,6 +501,8 @@ private:
             if (repl_) return Ty::I64;   // REPL 的变量槽位都是 i64
             return RequireVar(e->name, e).ty;
         case Expr::Call: {
+            if (e->name == "free") return Ty::I64;   // 语句里丢弃返回值
+            if (e->name == "alloc") return Ty::Ptr;  // 真正的类型由上下文给出
             auto it = fn_ret_.find(e->name);
             if (it == fn_ret_.end())
                 TypeError(e, "unknown function '" + e->name + "'");
@@ -671,6 +687,67 @@ private:
         return ptr;
     }
 
+    // 元素字节数（含填充）
+    unsigned long long SizeOfElem(Ty elem, const std::string& name) {
+        LLVMTypeRef t = (elem == Ty::Struct) ? struct_types_.at(name) : LlvmTy(elem);
+        return LLVMABISizeOfType(target_data_, t);
+    }
+
+    // alloc(n) 在期望类型 ptr<E> 下的求值
+    LLVMValueRef EmitAllocAs(const Expr* call, Ty elem, const std::string& name) {
+        if (call->args.size() != 1)
+            TypeError(call, "alloc expects one argument");
+        LLVMValueRef count = EmitExprAs(call->args[0].get(), Ty::I64);
+        LLVMValueRef bytes = LLVMBuildMul(
+            builder_, count, LLVMConstInt(i64_, SizeOfElem(elem, name), 0), "bytes");
+        LLVMValueRef raw = LLVMBuildCall(builder_, alloc_, &bytes, 1, "mem");
+        return LLVMBuildBitCast(builder_, raw, PtrTyFor(elem, name), "ptr");
+    }
+
+    // ptr<E> 位置上的表达式：alloc(n) 特判，其余走普通求值
+    LLVMValueRef EmitPtrValue(const Expr* e, Ty elem, const std::string& name) {
+        if (e->kind == Expr::Call && e->name == "alloc")
+            return EmitAllocAs(e, elem, name);
+        return EmitExprAs(e, Ty::Ptr);
+    }
+
+    // 结构体字面量 -> 临时对象的指针
+    LLVMValueRef EmitStructLitPtr(const Expr* e) {
+        auto it = struct_types_.find(e->name);
+        if (it == struct_types_.end())
+            TypeError(e, "unknown struct '" + e->name + "'");
+        LLVMTypeRef sty = it->second;
+        LLVMValueRef slot = LLVMBuildAlloca(builder_, sty, "lit");
+        LLVMBuildStore(builder_, LLVMConstNull(sty), slot);
+        for (size_t i = 0; i < e->names.size(); ++i) {
+            const std::string& fname = e->names[i];
+            auto fit = struct_fields_[e->name].find(fname);
+            if (fit == struct_fields_[e->name].end())
+                TypeError(e->args[i].get(),
+                          "struct '" + e->name + "' has no field '" + fname + "'");
+            auto tit = field_types_.find(e->name + "." + fname);
+            const Ty ft = tit->second;
+            LLVMValueRef gep_idx[2] = {LLVMConstInt(i32_, 0, 0),
+                                       LLVMConstInt(i32_, fit->second, 0)};
+            LLVMValueRef ptr = LLVMBuildGEP(builder_, slot, gep_idx, 2, "field");
+            LLVMBuildStore(builder_, EmitExprAs(e->args[i].get(), ft), ptr);
+        }
+        return slot;
+    }
+
+    // 数组字面量：逐元素写入给定数组的 alloca
+    void EmitArrayLitInto(const Expr* e, LLVMValueRef slot, Ty elem, long long len) {
+        if ((long long)e->args.size() != len)
+            TypeError(e, "array literal has " + std::to_string(e->args.size()) +
+                             " element(s), expected " + std::to_string(len));
+        for (size_t i = 0; i < e->args.size(); ++i) {
+            LLVMValueRef gep_idx[2] = {LLVMConstInt(i32_, 0, 0),
+                                       LLVMConstInt(i64_, (long long)i, 0)};
+            LLVMValueRef ptr = LLVMBuildGEP(builder_, slot, gep_idx, 2, "elem");
+            LLVMBuildStore(builder_, EmitExprAs(e->args[i].get(), elem), ptr);
+        }
+    }
+
     // 越界检查：idx 必须落在 [0, len)，否则调用 mylang_bounds_fail 并退出
     LLVMValueRef EmitCheckedIndex(LLVMValueRef idx, long long len) {
         LLVMBasicBlockRef ok_bb =
@@ -701,13 +778,16 @@ private:
         case Stmt::Let: {
             if (s->is_array) {
                 if (repl_) TypeError(s->expr.get(), "arrays are not supported in the REPL");
-                if (s->expr)
-                    TypeError(s->expr.get(), "array initializers are not supported yet");
                 if (s->len <= 0)
                     TypeError(s->expr.get(), "array length must be positive");
                 LLVMTypeRef arr = LLVMArrayType(LlvmTy(s->elem), (unsigned)s->len);
                 LLVMValueRef slot = LLVMBuildAlloca(builder_, arr, s->name.c_str());
                 LLVMBuildStore(builder_, LLVMConstNull(arr), slot);   // 全零
+                if (s->expr) {
+                    if (s->expr->kind != Expr::ArrayLit)
+                        TypeError(s->expr.get(), "expected an array literal");
+                    EmitArrayLitInto(s->expr.get(), slot, s->elem, s->len);
+                }
                 BindVar(s->name, slot, Ty::Arr, s->elem, s->len);
                 break;
             }
@@ -716,7 +796,9 @@ private:
                 LLVMTypeRef ptr_ty = PtrTyFor(s->ptr_elem, s->type_name);
                 LLVMValueRef slot = LLVMBuildAlloca(builder_, ptr_ty, s->name.c_str());
                 if (s->expr) {
-                    LLVMBuildStore(builder_, EmitExprAs(s->expr.get(), Ty::Ptr), slot);
+                    LLVMBuildStore(builder_,
+                                   EmitPtrValue(s->expr.get(), s->ptr_elem,
+                                                s->type_name), slot);
                 } else {
                     LLVMBuildStore(builder_, LLVMConstNull(ptr_ty), slot);
                 }
@@ -725,13 +807,22 @@ private:
             }
             if (s->decl == Ty::Struct) {
                 if (repl_) TypeError(s->expr.get(), "structs are not supported in the REPL");
-                if (s->expr) TypeError(s->expr.get(), "struct literals are not supported yet");
                 auto it = struct_types_.find(s->type_name);
                 if (it == struct_types_.end())
                     TypeError(s->expr.get(), "unknown struct '" + s->type_name + "'");
                 LLVMValueRef slot =
                     LLVMBuildAlloca(builder_, it->second, s->name.c_str());
                 LLVMBuildStore(builder_, LLVMConstNull(it->second), slot);
+                if (s->expr) {
+                    if (s->expr->kind != Expr::StructLit)
+                        TypeError(s->expr.get(), "expected a struct literal");
+                    if (s->expr->name != s->type_name)
+                        TypeError(s->expr.get(),
+                                  "expected " + s->type_name + " literal, got " +
+                                      s->expr->name);
+                    LLVMValueRef src = EmitStructLitPtr(s->expr.get());
+                    LLVMBuildStore(builder_, LLVMBuildLoad(builder_, src, "copy"), slot);
+                }
                 BindVar(s->name, slot, Ty::Struct, Ty::I64, 0, s->type_name);
                 break;
             }
@@ -754,7 +845,12 @@ private:
                                SlotPtr(s->name, false, 0));
             } else {
                 const VarInfo& v = RequireVar(s->name, s->expr.get());
-                LLVMBuildStore(builder_, EmitExprAs(s->expr.get(), v.ty), v.slot);
+                if (v.ty == Ty::Ptr)
+                    LLVMBuildStore(builder_,
+                                   EmitPtrValue(s->expr.get(), v.elem, v.type_name),
+                                   v.slot);
+                else
+                    LLVMBuildStore(builder_, EmitExprAs(s->expr.get(), v.ty), v.slot);
             }
             break;
         }
@@ -1020,6 +1116,14 @@ private:
             return LLVMBuildLoad(builder_, v.slot, e->name.c_str());
         }
         case Expr::Call: {
+            if (e->name == "free") {
+                if (e->args.size() != 1) TypeError(e, "free expects one argument");
+                LLVMValueRef p = EmitExpr(e->args[0].get());
+                if (LLVMGetTypeKind(LLVMTypeOf(p)) != LLVMPointerTypeKind)
+                    TypeError(e->args[0].get(), "free needs a pointer");
+                LLVMValueRef raw = LLVMBuildBitCast(builder_, p, i8ptr_, "raw");
+                return LLVMBuildCall(builder_, free_, &raw, 1, "");
+            }
             auto it = fn_values_.find(e->name);
             if (it == fn_values_.end())
                 TypeError(e, "unknown function '" + e->name + "'");
@@ -1040,10 +1144,17 @@ private:
                 }
                 const TypeInfo& pt = params[i];
                 if (pt.ty == Ty::Struct) {
-                    // 结构体按引用传：要求实参是结构体变量，传它的地址
+                    // 结构体按引用传：变量传地址，字面量传临时对象的地址
                     const Expr* a = e->args[i].get();
+                    if (a->kind == Expr::StructLit) {
+                        if (a->name != pt.name)
+                            TypeError(a, "expected " + pt.name + " literal, got " +
+                                             a->name);
+                        args.push_back(EmitStructLitPtr(a));
+                        continue;
+                    }
                     if (a->kind != Expr::Var)
-                        TypeError(a, "struct arguments must be variables for now");
+                        TypeError(a, "struct arguments must be variables or literals");
                     const VarInfo& v = RequireVar(a->name, a);
                     if (v.ty == Ty::Struct) {
                         args.push_back(v.slot);
@@ -1054,7 +1165,10 @@ private:
                     }
                     continue;
                 }
-                args.push_back(EmitExprAs(e->args[i].get(), pt.ty));
+                if (pt.ty == Ty::Ptr)
+                    args.push_back(EmitPtrValue(e->args[i].get(), pt.elem, pt.name));
+                else
+                    args.push_back(EmitExprAs(e->args[i].get(), pt.ty));
             }
             return LLVMBuildCall(builder_, it->second, args.data(), (unsigned)args.size(),
                                  e->name.c_str());
@@ -1129,6 +1243,9 @@ private:
     LLVMValueRef bounds_fail_ = nullptr;
     LLVMValueRef panic_ = nullptr;
     LLVMValueRef null_fail_ = nullptr;
+    LLVMValueRef alloc_ = nullptr;
+    LLVMValueRef free_ = nullptr;
+    LLVMTargetDataRef target_data_ = nullptr;
     std::map<std::string, bool> fn_variadic_;
     std::map<std::string, std::vector<TypeInfo>> fn_params_;
     std::map<std::string, TypeInfo> fn_ret_;

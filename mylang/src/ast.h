@@ -35,8 +35,8 @@ using StmtPtr = std::unique_ptr<Stmt>;
 
 struct Expr {
     enum Kind {
-        Num, FloatLit, BoolLit, StringLit, Var, Index, Field, AddrOf, Deref, Binary,
-        Unary, Call
+        Num, FloatLit, BoolLit, StringLit, StructLit, ArrayLit, Var, Index, Field,
+        AddrOf, Deref, Binary, Unary, Call
     } kind = Num;
     long long value = 0;   // Num
     double fval = 0;       // FloatLit
@@ -45,7 +45,8 @@ struct Expr {
     std::string name;      // Var / Call 的函数名
     Tok op = Tok::End;     // Binary / Unary
     ExprPtr lhs, rhs;
-    std::vector<ExprPtr> args;   // Call
+    std::vector<ExprPtr> args;   // Call / ArrayLit
+    std::vector<std::string> names;   // StructLit 的字段名（与 args 一一对应）
     int line = 0;                // 位置，用于诊断
     int col = 0;
 };

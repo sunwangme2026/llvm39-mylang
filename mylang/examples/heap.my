@@ -1,0 +1,24 @@
+// heap.my —— alloc/free：在堆上分配结构体（元素大小由编译器按类型算）
+// 期望输出：
+//   12          （p.x * p.y = 3 * 4）
+//   7           （q 指向同一块内存）
+//   99          （分配 i64 数组用不上指针算术，这里只做单个）
+
+struct Point { x: i64, y: i64 }
+
+let p: ptr<Point> = alloc(1);
+p.x = 3;
+p.y = 4;
+print(p.x * p.y);
+
+// 同一个结构体可以有多个指针
+let q: ptr<Point>;
+q = p;
+print(q.x + q.y);
+
+free(p);
+
+let n: ptr<i64> = alloc(1);
+*n = 99;
+print(*n);
+free(n);

@@ -1,0 +1,26 @@
+// literal.my —— 结构体字面量、数组字面量
+// 期望输出：
+//   7           （p.x + p.y）
+//   10          （area(Point{2, 5})）
+//   3           （a[2]）
+//   10          （数组字面量求和）
+
+struct Point { x: i64, y: i64 }
+
+fn area(r: Point) -> i64 {
+    return r.x * r.y;
+}
+
+let p: Point = Point { x: 3, y: 4 };
+print(p.x + p.y);
+
+print(area(Point { x: 2, y: 5 }));
+
+let a: [4]i64 = [1, 2, 3, 4];
+print(a[2]);
+
+let sum = 0;
+for (let i = 0; i < 4; i = i + 1) {
+    sum = sum + a[i];
+}
+print(sum);

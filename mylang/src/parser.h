@@ -20,6 +20,13 @@ public:
     std::vector<StmtPtr> ParseProgram() {
         std::vector<StmtPtr> out;
         while (Cur().kind != Tok::End) {
+            if (Cur().kind == Tok::KwExtern) {
+                ++at_;
+                FnDecl fn = ParseFn();
+                fn.is_extern = true;
+                functions_.push_back(std::move(fn));
+                continue;
+            }
             if (Cur().kind == Tok::KwFn) {
                 functions_.push_back(ParseFn());
                 continue;
@@ -38,6 +45,12 @@ public:
         Expect(Tok::LParen, "'('");
         if (Cur().kind != Tok::RParen) {
             for (;;) {
+                if (Cur().kind == Tok::Dot && PeekAt(1).kind == Tok::Dot &&
+                    PeekAt(2).kind == Tok::Dot) {
+                    at_ += 3;
+                    fn.variadic = true;
+                    break;
+                }
                 fn.params.push_back(Expect(Tok::Ident, "a parameter name").text);
                 bool has = false;
                 fn.param_types.push_back(ParseOptionalType(&has));
@@ -48,6 +61,7 @@ public:
         }
         Expect(Tok::RParen, "')'");
         if (Accept(Tok::Arrow)) fn.ret = ParseTypeName();
+        if (Accept(Tok::Semi)) return fn;   // 只有声明
         auto body = ParseBlock();
         fn.body = std::move(body->body);
         return fn;
@@ -78,6 +92,8 @@ private:
         if (lenient_ && (Cur().kind == Tok::End || Cur().kind == Tok::RBrace ||
                           Cur().kind == Tok::KwElse))
             return;
+        // for (init; cond; step) 的 step 后面直接是 ')'
+        if (in_for_header_ && Cur().kind == Tok::RParen) return;
         g_diag.Fail(Cur().line, Cur().col, "expected ';'");
     }
 
@@ -87,6 +103,21 @@ private:
         case Tok::KwPrint: return ParsePrint();
         case Tok::KwIf: return ParseIf();
         case Tok::KwWhile: return ParseWhile();
+        case Tok::KwFor: return ParseFor();
+        case Tok::KwBreak: {
+            Expect(Tok::KwBreak, "'break'");
+            Semi();
+            auto s = std::make_unique<Stmt>();
+            s->kind = Stmt::Break;
+            return s;
+        }
+        case Tok::KwContinue: {
+            Expect(Tok::KwContinue, "'continue'");
+            Semi();
+            auto s = std::make_unique<Stmt>();
+            s->kind = Stmt::Continue;
+            return s;
+        }
         case Tok::KwReturn: return ParseReturn();
         case Tok::LBrace: return ParseBlock();
         case Tok::Semi: {
@@ -106,6 +137,7 @@ private:
         if (t.text == "i32") return Ty::I32;
         if (t.text == "f64") return Ty::F64;
         if (t.text == "bool") return Ty::Bool;
+        if (t.text == "str") return Ty::Str;
         g_diag.Fail(t.line, t.col, "unknown type '" + t.text + "'");
     }
 
@@ -188,6 +220,35 @@ private:
         s->kind = Stmt::Return;
         s->expr = ParseExpr();
         Semi();
+        return s;
+    }
+
+    StmtPtr ParseFor() {
+        Expect(Tok::KwFor, "'for'");
+        auto s = std::make_unique<Stmt>();
+        s->kind = Stmt::For;
+        Expect(Tok::LParen, "'('");
+        if (Accept(Tok::Semi)) {
+            s->init = nullptr;
+        } else {
+            s->init = ParseStmt();   // let / 赋值，自带分号
+        }
+        if (Cur().kind != Tok::Semi) s->expr = ParseExpr();
+        Expect(Tok::Semi, "';'");
+        if (Cur().kind == Tok::RParen) {
+            s->step = nullptr;
+        } else {
+            in_for_header_ = true;
+            s->step = ParseStmt();   // 步进语句：后面是 ')'，不写分号
+            in_for_header_ = false;
+        }
+        Expect(Tok::RParen, "')'");
+        auto body = ParseStmt();
+        if (body->kind == Stmt::Block) {
+            s->body = std::move(body->body);
+        } else {
+            s->body.push_back(std::move(body));
+        }
         return s;
     }
 
@@ -303,6 +364,15 @@ private:
             ++at_;
             return e;
         }
+        if (Cur().kind == Tok::Str) {
+            auto e = std::make_unique<Expr>();
+            e->kind = Expr::StringLit;
+            e->line = Cur().line;
+            e->col = Cur().col;
+            e->sval = Cur().text;
+            ++at_;
+            return e;
+        }
         if (Cur().kind == Tok::Float) {
             auto e = std::make_unique<Expr>();
             e->kind = Expr::FloatLit;
@@ -350,5 +420,6 @@ private:
     std::vector<Token> toks_;
     size_t at_ = 0;
     bool lenient_ = false;
+    bool in_for_header_ = false;
     std::vector<FnDecl> functions_;
 };

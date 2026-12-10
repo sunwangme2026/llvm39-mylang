@@ -31,6 +31,10 @@ public:
                 out.push_back(Identifier());
                 continue;
             }
+            if (c == '"') {
+                out.push_back(StringLiteral());
+                continue;
+            }
             out.push_back(Punct());
         }
     }
@@ -52,6 +56,44 @@ private:
                 return;
             }
         }
+    }
+
+    Token StringLiteral() {
+        Token t;
+        t.kind = Tok::Str;
+        t.line = line_;
+        t.col = col_;
+        ++at_;  // 开头的引号
+        ++col_;
+        std::string text;
+        while (at_ < src_.size() && src_[at_] != '"') {
+            char c = src_[at_++];
+            ++col_;
+            if (c == '\\' && at_ < src_.size()) {
+                const char esc = src_[at_++];
+                ++col_;
+                switch (esc) {
+                case 'n': text += '\n'; break;
+                case 't': text += '\t'; break;
+                case 'r': text += '\r'; break;
+                case '0': text += '\0'; break;
+                case '\\': text += '\\'; break;
+                case '"': text += '"'; break;
+                default: text += esc; break;
+                }
+                continue;
+            }
+            if (c == '\n') {
+                ++line_;
+                col_ = 1;
+            }
+            text += c;
+        }
+        if (at_ >= src_.size()) Fail("unterminated string literal");
+        ++at_;  // 结尾的引号
+        ++col_;
+        t.text = text;
+        return t;
     }
 
     Token Number() {
@@ -94,6 +136,10 @@ private:
         else if (t.text == "return") t.kind = Tok::KwReturn;
         else if (t.text == "true") t.kind = Tok::KwTrue;
         else if (t.text == "false") t.kind = Tok::KwFalse;
+        else if (t.text == "extern") t.kind = Tok::KwExtern;
+        else if (t.text == "for") t.kind = Tok::KwFor;
+        else if (t.text == "break") t.kind = Tok::KwBreak;
+        else if (t.text == "continue") t.kind = Tok::KwContinue;
         else t.kind = Tok::Ident;
         return t;
     }
@@ -112,6 +158,7 @@ private:
         case ';': t.kind = Tok::Semi; break;
         case ',': t.kind = Tok::Comma; break;
         case ':': t.kind = Tok::Colon; break;
+        case '.': t.kind = Tok::Dot; break;
         case '+': t.kind = Tok::Plus; break;
         case '-':
             if (Peek('>')) {

@@ -1,0 +1,18 @@
+// ffi.my —— 字符串 + 调用 C 函数（printf），不需要标准库
+// 期望输出：
+//   hello from mylang
+//   n = 42
+//   pi ~ 3.14
+
+extern fn printf(fmt: str, ...) -> i32;
+
+let name: str = "mylang";
+printf("hello from %s\n", name);
+
+let n: i64 = 42;
+printf("n = %lld\n", n);
+
+let pi: f64 = 3.14159;
+printf("pi ~ %.2f\n", pi);
+
+print("done: plain print of a string");

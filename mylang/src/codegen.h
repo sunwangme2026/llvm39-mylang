@@ -43,6 +43,7 @@ public:
         fmt_i64_ = FmtGlobal(".fmt.i64", "%lld\n");
         fmt_i32_ = FmtGlobal(".fmt.i32", "%d\n");
         fmt_f64_ = FmtGlobal(".fmt.f64", "%g\n");
+        fmt_str_ = FmtGlobal(".fmt.str", "%s\n");
 
         if (repl_ || host_print_mode_) {
             // 打印走宿主导出函数，避免 JIT 里的 printf 用到别的 CRT 缓冲
@@ -101,12 +102,16 @@ public:
             std::vector<LLVMTypeRef> params;
             params.reserve(ptypes.size());
             for (Ty t : ptypes) params.push_back(LlvmTy(t));
-            LLVMTypeRef fn_type =
-                LLVMFunctionType(LlvmTy(fn.ret), params.empty() ? nullptr : params.data(),
-                                 (unsigned)params.size(), 0);
-            fn_values_[fn.name] = LLVMAddFunction(mod_, fn.name.c_str(), fn_type);
+            LLVMTypeRef fn_type = LLVMFunctionType(
+                LlvmTy(fn.ret), params.empty() ? nullptr : params.data(),
+                (unsigned)params.size(), fn.variadic ? 1 : 0);
+            // 模块里可能已经有同名声明（例如内置的 printf），复用它避免 printf.1
+            LLVMValueRef fnv = LLVMGetNamedFunction(mod_, fn.name.c_str());
+            if (!fnv) fnv = LLVMAddFunction(mod_, fn.name.c_str(), fn_type);
+            fn_values_[fn.name] = fnv;
             fn_params_[fn.name] = ptypes;
             fn_ret_[fn.name] = fn.ret;
+            fn_variadic_[fn.name] = fn.variadic;
         }
     }
 
@@ -274,6 +279,7 @@ private:
         case Ty::I32: return LLVMInt32TypeInContext(ctx_);
         case Ty::F64: return LLVMDoubleTypeInContext(ctx_);
         case Ty::Bool: return LLVMInt1TypeInContext(ctx_);
+        case Ty::Str: return i8ptr_;
         case Ty::I64:
         default: return i64_;
         }
@@ -365,6 +371,7 @@ private:
         case Expr::Num: return Ty::I64;
         case Expr::FloatLit: return Ty::F64;
         case Expr::BoolLit: return Ty::Bool;
+        case Expr::StringLit: return Ty::Str;
         case Expr::Var: return RequireVar(e->name, e).ty;
         case Expr::Call: {
             auto it = fn_ret_.find(e->name);
@@ -491,6 +498,11 @@ private:
                 TypeError(e, std::string("expected ") + TyName(want) + ", got f64");
             return LLVMConstReal(LlvmTy(Ty::F64), e->fval);
         }
+        if (e->kind == Expr::StringLit) {
+            if (want != Ty::Str)
+                TypeError(e, std::string("expected ") + TyName(want) + ", got str");
+            return EmitExpr(e);
+        }
         if (e->kind == Expr::BoolLit) {
             if (want != Ty::Bool)
                 TypeError(e, std::string("expected ") + TyName(want) + ", got bool");
@@ -547,6 +559,8 @@ private:
         case Stmt::Print: {
             const Ty ty = TypeOf(s->expr.get());
             LLVMValueRef val = EmitExpr(s->expr.get());
+            // 裸表达式语句：脚本里只求值（printf 这类调用有副作用），REPL 里才回显
+            if (s->name == "__expr__" && !repl_) break;
             if (repl_ || host_print_mode_) {
                 if (ty == Ty::F64)
                     TypeError(s->expr.get(),
@@ -558,6 +572,7 @@ private:
                 break;
             }
             LLVMValueRef fmt = fmt_i64_;
+            if (ty == Ty::Str) fmt = fmt_str_;
             if (ty == Ty::I32) fmt = fmt_i32_;
             else if (ty == Ty::F64) fmt = fmt_f64_;
             else if (ty == Ty::Bool) {
@@ -575,6 +590,62 @@ private:
             const Ty want = (it == fn_ret_.end()) ? Ty::I64 : it->second;
             LLVMBuildRet(builder_, EmitExprAs(s->expr.get(), want));
             terminated_ = true;
+            break;
+        }
+        case Stmt::Break: {
+            if (loops_.empty())
+                TypeError(nullptr, "'break' outside of a loop");
+            LLVMBuildBr(builder_, loops_.back().break_bb);
+            terminated_ = true;
+            break;
+        }
+        case Stmt::Continue: {
+            if (loops_.empty())
+                TypeError(nullptr, "'continue' outside of a loop");
+            LLVMBuildBr(builder_, loops_.back().continue_bb);
+            terminated_ = true;
+            break;
+        }
+        case Stmt::For: {
+            EnterScope();
+            if (s->init) EmitStmt(s->init.get());
+
+            LLVMBasicBlockRef cond_bb =
+                LLVMAppendBasicBlockInContext(ctx_, cur_fn_, "for.cond");
+            LLVMBasicBlockRef body_bb =
+                LLVMAppendBasicBlockInContext(ctx_, cur_fn_, "for.body");
+            LLVMBasicBlockRef step_bb =
+                LLVMAppendBasicBlockInContext(ctx_, cur_fn_, "for.step");
+            LLVMBasicBlockRef end_bb =
+                LLVMAppendBasicBlockInContext(ctx_, cur_fn_, "for.end");
+            LLVMBuildBr(builder_, cond_bb);
+
+            LLVMPositionBuilderAtEnd(builder_, cond_bb);
+            terminated_ = false;
+            if (s->expr) {
+                LLVMValueRef cond = EmitCond(s->expr.get());
+                LLVMBuildCondBr(builder_, cond, body_bb, end_bb);
+            } else {
+                LLVMBuildBr(builder_, body_bb);
+            }
+
+            LLVMPositionBuilderAtEnd(builder_, body_bb);
+            terminated_ = false;
+            loops_.push_back(LoopCtx{end_bb, step_bb});
+            EnterScope();
+            for (const auto& st : s->body) EmitStmt(st.get());
+            LeaveScope();
+            loops_.pop_back();
+            if (!terminated_) LLVMBuildBr(builder_, step_bb);
+
+            LLVMPositionBuilderAtEnd(builder_, step_bb);
+            terminated_ = false;
+            if (s->step) EmitStmt(s->step.get());
+            if (!terminated_) LLVMBuildBr(builder_, cond_bb);
+
+            LLVMPositionBuilderAtEnd(builder_, end_bb);
+            terminated_ = false;
+            LeaveScope();
             break;
         }
         case Stmt::Block:
@@ -626,9 +697,11 @@ private:
 
             LLVMPositionBuilderAtEnd(builder_, body_bb);
             terminated_ = false;
+            loops_.push_back(LoopCtx{end_bb, cond_bb});
             EnterScope();
             for (const auto& st : s->body) EmitStmt(st.get());
             LeaveScope();
+            loops_.pop_back();
             if (!terminated_) LLVMBuildBr(builder_, cond_bb);
 
             LLVMPositionBuilderAtEnd(builder_, end_bb);
@@ -657,6 +730,21 @@ private:
         case Expr::Num: return LLVMConstInt(i64_, (unsigned long long)e->value, 0);
         case Expr::FloatLit: return LLVMConstReal(LlvmTy(Ty::F64), e->fval);
         case Expr::BoolLit: return LLVMConstInt(LlvmTy(Ty::Bool), e->bval ? 1 : 0, 0);
+        case Expr::StringLit: {
+            const std::string& s = e->sval;
+            LLVMValueRef str = LLVMConstStringInContext(
+                ctx_, s.c_str(), (unsigned)s.size() + 1, 1);
+            const std::string name = ".str." + std::to_string(str_count_++);
+            LLVMValueRef g = LLVMAddGlobal(mod_,
+                                           LLVMArrayType(i8_, (unsigned)s.size() + 1),
+                                           name.c_str());
+            LLVMSetInitializer(g, str);
+            LLVMSetGlobalConstant(g, 1);
+            LLVMSetLinkage(g, LLVMPrivateLinkage);
+            LLVMSetUnnamedAddr(g, 1);
+            LLVMValueRef idx[2] = {LLVMConstInt(i32_, 0, 0), LLVMConstInt(i32_, 0, 0)};
+            return LLVMBuildGEP(builder_, g, idx, 2, "");
+        }
         case Expr::Var: {
             if (repl_) {
                 const Ty t = TypeOf(e);
@@ -673,14 +761,21 @@ private:
             if (it == fn_values_.end())
                 TypeError(e, "unknown function '" + e->name + "'");
             const std::vector<Ty>& params = fn_params_[e->name];
-            if (params.size() != e->args.size())
+            const bool variadic = fn_variadic_[e->name];
+            if (variadic ? e->args.size() < params.size()
+                         : e->args.size() != params.size())
                 TypeError(e, "'" + e->name + "' expects " +
+                                 (variadic ? "at least " : "") +
                                  std::to_string(params.size()) + " argument(s), got " +
                                  std::to_string(e->args.size()));
             std::vector<LLVMValueRef> args;
             args.reserve(e->args.size());
-            for (size_t i = 0; i < e->args.size(); ++i)
-                args.push_back(EmitExprAs(e->args[i].get(), params[i]));
+            for (size_t i = 0; i < e->args.size(); ++i) {
+                if (i < params.size())
+                    args.push_back(EmitExprAs(e->args[i].get(), params[i]));
+                else
+                    args.push_back(EmitExpr(e->args[i].get()));  // 变参部分原样传
+            }
             return LLVMBuildCall(builder_, it->second, args.data(), (unsigned)args.size(),
                                  e->name.c_str());
         }
@@ -731,11 +826,19 @@ private:
     LLVMTypeRef i64_ = nullptr, i32_ = nullptr, i8_ = nullptr, i8ptr_ = nullptr;
     LLVMValueRef printf_ = nullptr;
     LLVMValueRef fmt_i64_ = nullptr, fmt_i32_ = nullptr, fmt_f64_ = nullptr;
+    LLVMValueRef fmt_str_ = nullptr;
+    std::map<std::string, bool> fn_variadic_;
     std::map<std::string, std::vector<Ty>> fn_params_;
     std::map<std::string, Ty> fn_ret_;
     std::string cur_fn_name_;
+    int str_count_ = 0;
     LLVMValueRef host_print_ = nullptr;   // REPL: 宿主导出的打印函数
     std::map<std::string, LLVMValueRef> fn_values_;   // 函数名 → LLVM 函数
     bool terminated_ = false;   // 当前基本块是否已有终结指令（return）
+    struct LoopCtx {
+        LLVMBasicBlockRef break_bb = nullptr;
+        LLVMBasicBlockRef continue_bb = nullptr;
+    };
+    std::vector<LoopCtx> loops_;
     LLVMValueRef cur_fn_ = nullptr;
 };

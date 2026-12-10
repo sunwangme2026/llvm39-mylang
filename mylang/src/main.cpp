@@ -76,7 +76,7 @@ int main(int argc, char** argv) {
     const std::string input = argv[2];
     std::string output;
     bool verbose = false;
-    unsigned opt_level = 0;
+    unsigned opt_level = 1;   // 默认 -O1：mem2reg 等基本优化，循环代码快 1.5 倍左右
 
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
@@ -113,7 +113,8 @@ int main(int argc, char** argv) {
     const bool jit_mode = (cmd == "run");
     Codegen cg(input, /*repl=*/false, nullptr, nullptr, /*host_print=*/jit_mode);
     cg.DeclareFunctions(parser.functions());
-    for (const FnDecl& fn : parser.functions()) cg.EmitFunction(fn);
+    for (const FnDecl& fn : parser.functions())
+        if (!fn.is_extern) cg.EmitFunction(fn);
     cg.EmitProgram(program);
     if (!cg.Verify()) return 1;
 

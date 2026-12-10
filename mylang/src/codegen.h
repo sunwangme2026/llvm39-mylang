@@ -486,6 +486,18 @@ private:
         }
         case Expr::Field: {
             const Expr* base = e->lhs.get();
+            if (base->kind == Expr::Index) {
+                const Expr* arr_base = base->lhs.get();
+                const VarInfo& av = RequireVar(arr_base->name, arr_base);
+                if (av.ty != Ty::Arr) TypeError(e, "indexing needs an array");
+                if (av.elem != Ty::Struct)
+                    TypeError(e, "array elements are not structs");
+                auto it = field_types_.find(av.type_name + "." + e->name);
+                if (it == field_types_.end())
+                    TypeError(e, "struct '" + av.type_name + "' has no field '" +
+                                     e->name + "'");
+                return it->second;
+            }
             if (base->kind != Expr::Var) TypeError(e, "only named structs can be accessed");
             return FieldType(base->name, e->name, e);
         }
@@ -687,6 +699,16 @@ private:
         return ptr;
     }
 
+    LLVMTypeRef ElemTy(Ty elem, const std::string& name) {
+        if (elem == Ty::Struct) {
+            auto it = struct_types_.find(name);
+            if (it == struct_types_.end())
+                g_diag.Fail(1, 1, "unknown struct '" + name + "'");
+            return it->second;
+        }
+        return LlvmTy(elem);
+    }
+
     // 元素字节数（含填充）
     unsigned long long SizeOfElem(Ty elem, const std::string& name) {
         LLVMTypeRef t = (elem == Ty::Struct) ? struct_types_.at(name) : LlvmTy(elem);
@@ -709,6 +731,13 @@ private:
         if (e->kind == Expr::Call && e->name == "alloc")
             return EmitAllocAs(e, elem, name);
         return EmitExprAs(e, Ty::Ptr);
+    }
+
+    // 数组元素的地址（已做边界检查）
+    LLVMValueRef EmitElemPtr(const VarInfo& arr, LLVMValueRef index) {
+        LLVMValueRef idx = EmitCheckedIndex(index, arr.len);
+        LLVMValueRef gep_idx[2] = {LLVMConstInt(i32_, 0, 0), idx};
+        return LLVMBuildGEP(builder_, arr.slot, gep_idx, 2, "elem");
     }
 
     // 结构体字面量 -> 临时对象的指针
@@ -780,7 +809,8 @@ private:
                 if (repl_) TypeError(s->expr.get(), "arrays are not supported in the REPL");
                 if (s->len <= 0)
                     TypeError(s->expr.get(), "array length must be positive");
-                LLVMTypeRef arr = LLVMArrayType(LlvmTy(s->elem), (unsigned)s->len);
+                LLVMTypeRef arr =
+                    LLVMArrayType(ElemTy(s->elem, s->type_name), (unsigned)s->len);
                 LLVMValueRef slot = LLVMBuildAlloca(builder_, arr, s->name.c_str());
                 LLVMBuildStore(builder_, LLVMConstNull(arr), slot);   // 全零
                 if (s->expr) {
@@ -788,7 +818,7 @@ private:
                         TypeError(s->expr.get(), "expected an array literal");
                     EmitArrayLitInto(s->expr.get(), slot, s->elem, s->len);
                 }
-                BindVar(s->name, slot, Ty::Arr, s->elem, s->len);
+                BindVar(s->name, slot, Ty::Arr, s->elem, s->len, s->type_name);
                 break;
             }
             if (s->decl == Ty::Ptr) {
@@ -864,6 +894,24 @@ private:
             break;
         }
         case Stmt::FieldAssign: {
+            if (s->indexed) {
+                // a[i].field = value
+                const VarInfo& av = RequireVar(s->name, s->value.get());
+                if (av.ty != Ty::Arr) TypeError(s->value.get(), "indexing needs an array");
+                if (av.elem != Ty::Struct)
+                    TypeError(s->value.get(), "array elements are not structs");
+                auto tit = field_types_.find(av.type_name + "." + s->type_name);
+                if (tit == field_types_.end())
+                    TypeError(s->value.get(), "struct '" + av.type_name +
+                                                  "' has no field '" + s->type_name + "'");
+                LLVMValueRef elem = EmitElemPtr(av, EmitExprAs(s->expr.get(), Ty::I64));
+                const int fidx = struct_fields_[av.type_name].at(s->type_name);
+                LLVMValueRef gidx[2] = {LLVMConstInt(i32_, 0, 0),
+                                        LLVMConstInt(i32_, fidx, 0)};
+                LLVMValueRef fptr = LLVMBuildGEP(builder_, elem, gidx, 2, "field");
+                LLVMBuildStore(builder_, EmitExprAs(s->value.get(), tit->second), fptr);
+                break;
+            }
             const VarInfo& v = RequireVar(s->name, s->value.get());
             if (v.ty != Ty::Struct && !(v.ty == Ty::Ptr && v.elem == Ty::Struct))
                 TypeError(s->value.get(), "'" + s->name + "' is not a struct");
@@ -1069,6 +1117,17 @@ private:
         }
         case Expr::Field: {
             const Expr* base = e->lhs.get();
+            if (base->kind == Expr::Index) {
+                const Expr* arr_base = base->lhs.get();
+                const VarInfo& av = RequireVar(arr_base->name, arr_base);
+                LLVMValueRef elem =
+                    EmitElemPtr(av, EmitExprAs(base->rhs.get(), Ty::I64));
+                const int fidx = struct_fields_[av.type_name].at(e->name);
+                LLVMValueRef gidx[2] = {LLVMConstInt(i32_, 0, 0),
+                                        LLVMConstInt(i32_, fidx, 0)};
+                LLVMValueRef fptr = LLVMBuildGEP(builder_, elem, gidx, 2, "field");
+                return LLVMBuildLoad(builder_, fptr, "load");
+            }
             const VarInfo& v = RequireVar(base->name, base);
             const int idx = struct_fields_[v.type_name].at(e->name);
             LLVMValueRef gep_idx[2] = {LLVMConstInt(i32_, 0, 0),

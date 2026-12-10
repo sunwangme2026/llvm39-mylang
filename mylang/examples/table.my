@@ -1,0 +1,36 @@
+// table.my —— 数组里放结构体：pool[i].field 读写
+// 期望输出：
+//   6           （把 3 个节点填进数组后求 value 之和）
+//   3           （pool[2].value，最后写入的）
+//   1           （pool[0].value）
+//   6           （weight/10 之和）
+
+struct Node {
+    value: i64,
+    weight: i64,
+}
+
+let pool: [8]Node;
+
+// 填三个节点
+pool[0].value = 1;
+pool[0].weight = 10;
+pool[1].value = 2;
+pool[1].weight = 20;
+pool[2].value = 3;
+pool[2].weight = 30;
+
+let sum = 0;
+for (let i = 0; i < 3; i = i + 1) {
+    sum = sum + pool[i].value;
+}
+print(sum);
+print(pool[2].value);
+print(pool[0].value);
+
+// 结构体数组当普通数组用：通过下标再取字段也能算
+let total = 0;
+for (let i = 0; i < 3; i = i + 1) {
+    total = total + pool[i].weight / 10;
+}
+print(total);

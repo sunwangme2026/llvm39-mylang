@@ -206,7 +206,7 @@ private:
                     g_diag.Fail(Cur().line, Cur().col, "expected an array length");
                 const long long n = toks_[at_++].value;
                 Expect(Tok::RBracket, "']'");
-                const Ty e = ParseTypeName();
+                const Ty e = ParseTypeName(type_name, ptr_elem);
                 if (is_array) *is_array = true;
                 if (elem) *elem = e;
                 if (len) *len = n;
@@ -351,6 +351,29 @@ private:
             s->value = ParseExpr();
             Semi();
             return s;
+        }
+        // a[i].field = 表达式
+        if (Cur().kind == Tok::Ident && PeekAt(1).kind == Tok::LBracket) {
+            const size_t save = at_;
+            const std::string base = toks_[at_++].text;
+            ++at_;                    // '['
+            ExprPtr index = ParseExpr();
+            if (Accept(Tok::RBracket) && Cur().kind == Tok::Dot &&
+                PeekAt(1).kind == Tok::Ident && PeekAt(2).kind == Tok::Assign) {
+                ++at_;                // '.'
+                const std::string field = toks_[at_++].text;
+                ++at_;                // '='
+                auto s = std::make_unique<Stmt>();
+                s->kind = Stmt::FieldAssign;
+                s->name = base;
+                s->type_name = field;
+                s->expr = std::move(index);
+                s->indexed = true;
+                s->value = ParseExpr();
+                Semi();
+                return s;
+            }
+            at_ = save;
         }
         // p.x = 表达式
         if (Cur().kind == Tok::Ident && PeekAt(1).kind == Tok::Dot) {

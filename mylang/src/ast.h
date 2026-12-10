@@ -92,6 +92,7 @@ struct Stmt {
     ExprPtr expr;          // Let / Assign / Print / If / While 的条件
     StmtPtr init, step;    // For 的初始化与步进（都可以为空）
     ExprPtr value;         // IndexAssign: a[i] = value
+    bool indexed = false;  // FieldAssign: 基是不是数组元素（a[i].x = v）
     std::vector<StmtPtr> body;   // Block
     std::vector<StmtPtr> orelse; // If 的 else 分支
 };

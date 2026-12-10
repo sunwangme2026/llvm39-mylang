@@ -145,8 +145,21 @@ free(h);
 
 lloc(n) allocates 
  elements of the pointee type; the type comes from context, so
-there are no casts. ree(p) releases it. Pointer arithmetic and arrays of structs are
-not implemented yet.
+there are no casts. ree(p) releases it. Pointer arithmetic is not implemented yet.
+
+Arrays can hold structs, and fields are reachable through an index:
+
+`
+struct Node { value: i64, weight: i64 }
+
+let pool: [8]Node;
+pool[0].value = 1;
+pool[1].weight = 20;
+
+for (let i = 0; i < 3; i = i + 1) {
+    total = total + pool[i].value;   // bounds-checked element, then field
+}
+`
 
 Still missing: general pointers (`&x` / `*p`), array parameters/returns, a standard
 library, and a module system. Default optimization is `-O1`; `-O0`..`-O3` selectable.

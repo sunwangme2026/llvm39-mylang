@@ -54,16 +54,19 @@ print(p.x + p.y);    // 7
 print(a[3]);         // 9
 ```
 
-A program is either a script (top-level statements) or has a `fn main() -> i64`; the return
-value becomes the process exit code, and top-level statements run first as initialisation:
+A program is **either** a script (top-level statements) **or** has `fn main() -> i64`; mixing
+them is rejected, because a top-level `let` is a local of the synthesised entry and is not
+visible to functions. The return value of `main` becomes the process exit code.
 
 ```
 fn main() -> i64 {
     print(6 * 7);
     return 3;          // exit code 3
 }
+```
 
-print(100);            // runs before main
+```
+print(6 * 7);          // script form: no main
 ```
 
 Language: `let` / `print` / `if` / `else` / `while` / `fn` / `return`, four types

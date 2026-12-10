@@ -28,6 +28,8 @@ enum class Tok {
     Dot,
     Colon,
     Arrow,
+    LBracket,
+    RBracket,
     LParen,
     RParen,
     LBrace,

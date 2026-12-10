@@ -37,6 +37,7 @@ public:
         // 静态运行时（mylangrt.lib）：AOT 由链接器解析，JIT 由宿主导出表解析
         LLVMTypeRef void_ty = LLVMVoidTypeInContext(ctx_);
         LLVMTypeRef dbl_ty = LLVMDoubleTypeInContext(ctx_);
+        LLVMTypeRef params2[2] = {i64_, i64_};
         auto decl = [&](const char* name, LLVMTypeRef param) {
             LLVMTypeRef params[1] = {param};
             return LLVMAddFunction(mod_, name, LLVMFunctionType(void_ty, params, 1, 0));
@@ -46,6 +47,9 @@ public:
         print_f64_ = decl("mylang_print_f64", dbl_ty);
         print_bool_ = decl("mylang_print_bool", i32_);   // bool 零扩展成 i32 传入
         print_str_ = decl("mylang_print_str", i8ptr_);
+        bounds_fail_ = LLVMAddFunction(
+            mod_, "mylang_bounds_fail",
+            LLVMFunctionType(LLVMVoidTypeInContext(ctx_), params2, 2, 0));
         div_fail_ = LLVMAddFunction(
             mod_, "mylang_div_fail",
             LLVMFunctionType(LLVMVoidTypeInContext(ctx_), nullptr, 0, 0));
@@ -285,6 +289,8 @@ private:
     struct VarInfo {
         LLVMValueRef slot = nullptr;
         Ty ty = Ty::I64;
+        Ty elem = Ty::I64;      // ty == Ty::Arr 时的元素类型
+        long long len = 0;      // ty == Ty::Arr 时的长度
     };
 
     // 变量表：作用域栈。REPL 模式走宿主槽位，不用这个。
@@ -294,9 +300,10 @@ private:
     void LeaveScope() {
         if (!scopes_.empty()) scopes_.pop_back();
     }
-    void BindVar(const std::string& name, LLVMValueRef slot, Ty ty) {
+    void BindVar(const std::string& name, LLVMValueRef slot, Ty ty, Ty elem = Ty::I64,
+                 long long len = 0) {
         if (scopes_.empty()) EnterScope();
-        scopes_.back()[name] = VarInfo{slot, ty};
+        scopes_.back()[name] = VarInfo{slot, ty, elem, len};
     }
     const VarInfo* FindVar(const std::string& name) const {
         for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
@@ -369,6 +376,14 @@ private:
         case Expr::FloatLit: return Ty::F64;
         case Expr::BoolLit: return Ty::Bool;
         case Expr::StringLit: return Ty::Str;
+        case Expr::Index: {
+            const Expr* base = e->lhs.get();
+            if (base->kind != Expr::Var) TypeError(e, "only named arrays can be indexed");
+            const VarInfo& v = RequireVar(base->name, base);
+            if (v.ty != Ty::Arr)
+                TypeError(e, "'" + base->name + "' is not an array");
+            return v.elem;
+        }
         case Expr::Var:
             if (repl_) return Ty::I64;   // REPL 的变量槽位都是 i64
             return RequireVar(e->name, e).ty;
@@ -527,11 +542,46 @@ private:
         return EmitExpr(e);
     }
 
+    // 越界检查：idx 必须落在 [0, len)，否则调用 mylang_bounds_fail 并退出
+    LLVMValueRef EmitCheckedIndex(LLVMValueRef idx, long long len) {
+        LLVMBasicBlockRef ok_bb =
+            LLVMAppendBasicBlockInContext(ctx_, cur_fn_, "idx.ok");
+        LLVMBasicBlockRef bad_bb =
+            LLVMAppendBasicBlockInContext(ctx_, cur_fn_, "idx.bad");
+        LLVMValueRef neg = LLVMBuildICmp(builder_, LLVMIntSLT, idx,
+                                         LLVMConstInt(i64_, 0, 0), "neg");
+        LLVMValueRef big = LLVMBuildICmp(builder_, LLVMIntSGE, idx,
+                                         LLVMConstInt(i64_, len, 0), "big");
+        LLVMValueRef bad = LLVMBuildOr(builder_, neg, big, "oob");
+        LLVMBuildCondBr(builder_, bad, bad_bb, ok_bb);
+
+        LLVMPositionBuilderAtEnd(builder_, bad_bb);
+        LLVMValueRef args[2] = {idx, LLVMConstInt(i64_, len, 0)};
+        LLVMBuildCall(builder_, bounds_fail_, args, 2, "");
+        LLVMBuildUnreachable(builder_);
+
+        LLVMPositionBuilderAtEnd(builder_, ok_bb);
+        terminated_ = false;
+        return idx;
+    }
+
     void EmitStmt(const Stmt* s) {
         switch (s->kind) {
         case Stmt::Empty:
             break;
         case Stmt::Let: {
+            if (s->is_array) {
+                if (repl_) TypeError(s->expr.get(), "arrays are not supported in the REPL");
+                if (s->expr)
+                    TypeError(s->expr.get(), "array initializers are not supported yet");
+                if (s->len <= 0)
+                    TypeError(s->expr.get(), "array length must be positive");
+                LLVMTypeRef arr = LLVMArrayType(LlvmTy(s->elem), (unsigned)s->len);
+                LLVMValueRef slot = LLVMBuildAlloca(builder_, arr, s->name.c_str());
+                LLVMBuildStore(builder_, LLVMConstNull(arr), slot);   // 全零
+                BindVar(s->name, slot, Ty::Arr, s->elem, s->len);
+                break;
+            }
             Ty ty = s->annotated ? s->decl : TypeOf(s->expr.get());
             if (repl_ && ty != Ty::I64)
                 TypeError(s->expr.get(), "the REPL only supports i64 variables");
@@ -553,6 +603,17 @@ private:
                 const VarInfo& v = RequireVar(s->name, s->expr.get());
                 LLVMBuildStore(builder_, EmitExprAs(s->expr.get(), v.ty), v.slot);
             }
+            break;
+        }
+        case Stmt::IndexAssign: {
+            const VarInfo& v = RequireVar(s->name, s->expr.get());
+            if (v.ty != Ty::Arr)
+                TypeError(s->expr.get(), "'" + s->name + "' is not an array");
+            LLVMValueRef idx = EmitCheckedIndex(EmitExprAs(s->expr.get(), Ty::I64), v.len);
+            LLVMValueRef val = EmitExprAs(s->value.get(), v.elem);
+            LLVMValueRef gep_idx[2] = {LLVMConstInt(i32_, 0, 0), idx};
+            LLVMValueRef ptr = LLVMBuildGEP(builder_, v.slot, gep_idx, 2, "elem");
+            LLVMBuildStore(builder_, val, ptr);
             break;
         }
         case Stmt::Print: {
@@ -721,6 +782,14 @@ private:
         case Expr::Num: return LLVMConstInt(i64_, (unsigned long long)e->value, 0);
         case Expr::FloatLit: return LLVMConstReal(LlvmTy(Ty::F64), e->fval);
         case Expr::BoolLit: return LLVMConstInt(LlvmTy(Ty::Bool), e->bval ? 1 : 0, 0);
+        case Expr::Index: {
+            const Expr* base = e->lhs.get();
+            const VarInfo& v = RequireVar(base->name, base);
+            LLVMValueRef idx = EmitCheckedIndex(EmitExprAs(e->rhs.get(), Ty::I64), v.len);
+            LLVMValueRef gep_idx[2] = {LLVMConstInt(i32_, 0, 0), idx};
+            LLVMValueRef ptr = LLVMBuildGEP(builder_, v.slot, gep_idx, 2, "elem");
+            return LLVMBuildLoad(builder_, ptr, "load");
+        }
         case Expr::StringLit: {
             const std::string& s = e->sval;
             LLVMValueRef str = LLVMConstStringInContext(
@@ -837,6 +906,7 @@ private:
     LLVMValueRef print_i64_ = nullptr, print_i32_ = nullptr, print_f64_ = nullptr;
     LLVMValueRef print_bool_ = nullptr, print_str_ = nullptr;
     LLVMValueRef div_fail_ = nullptr;
+    LLVMValueRef bounds_fail_ = nullptr;
     std::map<std::string, bool> fn_variadic_;
     std::map<std::string, std::vector<Ty>> fn_params_;
     std::map<std::string, Ty> fn_ret_;

@@ -55,8 +55,21 @@ printf("hello from %s\n", "mylang");
 (`printf`, `puts`, `malloc`, ...) can be called directly. Control flow: `if`/`else`, `while`,
 `for (init; cond; step)`, `break`, `continue`.
 
-Still missing: arrays, structs, general pointers (`&x` / `*p`), a standard library, and a
-module system. Default optimization is `-O1`; `-O0`..`-O3` selectable.
+Arrays are fixed-size, zero-initialised, and bounds-checked through the runtime:
+
+```
+let a: [10]i64;                 // zeroed, length is part of the type
+a[i] = i * i;
+print(a[3]);                    // 9
+```
+
+```
+$ mylang build oob.my -o oob.exe && oob.exe
+mylang: runtime error: index 4 out of bounds [0, 4)
+```
+
+Still missing: structs, general pointers (`&x` / `*p`), array parameters/returns, a standard
+library, and a module system. Default optimization is `-O1`; `-O0`..`-O3` selectable.
 
 `test.bat` (a thin wrapper over `test.ps1`) compiles every example, runs it, and diffs the
 output against `examples\*.expected`.

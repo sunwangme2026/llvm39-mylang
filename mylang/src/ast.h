@@ -9,7 +9,7 @@
 #include <vector>
 
 // 语言里的类型。暂时只有这四个；指针/数组/结构体在后面的批次里加。
-enum class Ty { I64, I32, F64, Bool, Str };
+enum class Ty { I64, I32, F64, Bool, Str, Arr };
 
 inline const char* TyName(Ty t) {
     switch (t) {
@@ -17,6 +17,7 @@ inline const char* TyName(Ty t) {
     case Ty::F64: return "f64";
     case Ty::Bool: return "bool";
     case Ty::Str: return "str";
+    case Ty::Arr: return "array";
     case Ty::I64:
     default: return "i64";
     }
@@ -31,7 +32,9 @@ using ExprPtr = std::unique_ptr<Expr>;
 using StmtPtr = std::unique_ptr<Stmt>;
 
 struct Expr {
-    enum Kind { Num, FloatLit, BoolLit, StringLit, Var, Binary, Unary, Call } kind = Num;
+    enum Kind {
+        Num, FloatLit, BoolLit, StringLit, Var, Index, Binary, Unary, Call
+    } kind = Num;
     long long value = 0;   // Num
     double fval = 0;       // FloatLit
     bool bval = false;     // BoolLit
@@ -56,13 +59,18 @@ struct FnDecl {
 
 struct Stmt {
     enum Kind {
-        Let, Assign, Print, If, While, For, Block, Empty, Return, Break, Continue
+        Let, Assign, IndexAssign, Print, If, While, For, Block, Empty, Return, Break,
+        Continue
     } kind = Empty;
     std::string name;      // Let / Assign
     Ty decl = Ty::I64;     // Let 的声明类型
     bool annotated = false;  // Let 是否写了 `: T`
+    bool is_array = false;   // Let 声明的是数组
+    Ty elem = Ty::I64;       // 数组元素类型
+    long long len = 0;       // 数组长度
     ExprPtr expr;          // Let / Assign / Print / If / While 的条件
     StmtPtr init, step;    // For 的初始化与步进（都可以为空）
+    ExprPtr value;         // IndexAssign: a[i] = value
     std::vector<StmtPtr> body;   // Block
     std::vector<StmtPtr> orelse; // If 的 else 分支
 };

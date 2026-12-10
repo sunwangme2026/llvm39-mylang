@@ -142,9 +142,22 @@ private:
     }
 
     // 可选 `: T`
-    Ty ParseOptionalType(bool* has) {
+    Ty ParseOptionalType(bool* has, bool* is_array = nullptr, Ty* elem = nullptr,
+                         long long* len = nullptr) {
+        if (is_array) *is_array = false;
         if (Accept(Tok::Colon)) {
             *has = true;
+            if (Accept(Tok::LBracket)) {
+                if (Cur().kind != Tok::Num)
+                    g_diag.Fail(Cur().line, Cur().col, "expected an array length");
+                const long long n = toks_[at_++].value;
+                Expect(Tok::RBracket, "']'");
+                const Ty e = ParseTypeName();
+                if (is_array) *is_array = true;
+                if (elem) *elem = e;
+                if (len) *len = n;
+                return Ty::Arr;
+            }
             return ParseTypeName();
         }
         *has = false;
@@ -156,7 +169,11 @@ private:
         auto s = std::make_unique<Stmt>();
         s->kind = Stmt::Let;
         s->name = Expect(Tok::Ident, "a variable name").text;
-        s->decl = ParseOptionalType(&s->annotated);
+        s->decl = ParseOptionalType(&s->annotated, &s->is_array, &s->elem, &s->len);
+        if (s->is_array && Accept(Tok::Semi)) {
+            s->expr = nullptr;   // `let a: [N]T;` 全零
+            return s;
+        }
         Expect(Tok::Assign, "'='");
         s->expr = ParseExpr();
         Semi();
@@ -266,6 +283,24 @@ private:
     }
 
     StmtPtr ParseAssignOrExpr() {
+        // a[i] = 表达式
+        if (Cur().kind == Tok::Ident && PeekAt(1).kind == Tok::LBracket) {
+            // 先试着当「下标赋值」解析；不是就退回普通表达式
+            const size_t save = at_;
+            const std::string name = toks_[at_++].text;
+            ++at_;                       // '['
+            ExprPtr index = ParseExpr();
+            if (Accept(Tok::RBracket) && Accept(Tok::Assign)) {
+                auto s = std::make_unique<Stmt>();
+                s->kind = Stmt::IndexAssign;
+                s->name = name;
+                s->expr = std::move(index);
+                s->value = ParseExpr();
+                Semi();
+                return s;
+            }
+            at_ = save;
+        }
         // 只有「标识符 = 表达式」当赋值，其它当表达式语句（目前没有副作用，所以忽略结果）
         if (Cur().kind == Tok::Ident && PeekAt(1).kind == Tok::Assign) {
             auto s = std::make_unique<Stmt>();
@@ -395,6 +430,19 @@ private:
             e->line = Cur().line;
             e->col = Cur().col;
             e->name = toks_[at_++].text;
+            e->kind = Expr::Var;
+            while (Cur().kind == Tok::LBracket) {      // 下标 a[i]
+                const Token bracket = toks_[at_++];
+                auto idx = std::make_unique<Expr>();
+                idx->kind = Expr::Index;
+                idx->line = bracket.line;
+                idx->col = bracket.col;
+                idx->lhs = std::move(e);
+                idx->rhs = ParseExpr();
+                Expect(Tok::RBracket, "']'");
+                e = std::move(idx);
+            }
+            if (e->kind == Expr::Index) return e;   // 已经是下标表达式
             if (Accept(Tok::LParen)) {          // 函数调用
                 e->kind = Expr::Call;
                 if (Cur().kind != Tok::RParen) {

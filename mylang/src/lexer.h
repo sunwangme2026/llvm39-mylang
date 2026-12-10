@@ -158,6 +158,8 @@ private:
         case ';': t.kind = Tok::Semi; break;
         case ',': t.kind = Tok::Comma; break;
         case ':': t.kind = Tok::Colon; break;
+        case '[': t.kind = Tok::LBracket; break;
+        case ']': t.kind = Tok::RBracket; break;
         case '.': t.kind = Tok::Dot; break;
         case '+': t.kind = Tok::Plus; break;
         case '-':

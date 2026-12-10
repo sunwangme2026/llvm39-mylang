@@ -1,0 +1,21 @@
+// array.my —— 数组：声明、下标读写、越界检查
+// 期望输出：
+//   285          （0..9 的平方和）
+//   9            （a[3]）
+//   0 1 4 9 16 25 36 49 64 81
+
+let a: [10]i64;
+for (let i = 0; i < 10; i = i + 1) {
+    a[i] = i * i;
+}
+
+let sum = 0;
+for (let i = 0; i < 10; i = i + 1) {
+    sum = sum + a[i];
+}
+print(sum);
+print(a[3]);
+
+for (let i = 0; i < 10; i = i + 1) {
+    print(a[i]);
+}

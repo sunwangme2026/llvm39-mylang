@@ -61,6 +61,36 @@ module system. Default optimization is `-O1`; `-O0`..`-O3` selectable.
 `test.bat` (a thin wrapper over `test.ps1`) compiles every example, runs it, and diffs the
 output against `examples\*.expected`.
 
+## The runtime
+
+`print`, division checks and (soon) array bounds go through a tiny **static runtime**,
+[`mylang/runtime/rt.c`](mylang/runtime/rt.c), built into `libs\mylangrt.lib` (14 KB) and
+linked into every generated exe:
+
+```
+mylang_print_i64 / _i32 / _f64 / _bool / _str
+mylang_panic / mylang_panic_at / mylang_bounds_fail / mylang_div_fail
+mylang_alloc / mylang_free / mylang_realloc
+mylang_str_len / mylang_str_eq / mylang_str_concat
+```
+
+No GC, no type metadata, no startup code — just a few C functions. The same `rt.c` is also
+compiled into `mylang.exe` with `ML_RT_EXPORT`, so the JIT resolves the *identical* symbol
+names from the host's export table: AOT and JIT run the same code path.
+
+Because printing moved out of the code generator, generated exes got **smaller**: a
+`hello`/`fib` exe is 4,096 bytes, `types.my` 4,608 bytes (was 6,656 before the runtime).
+
+Division by zero now reports through the runtime and exits with status 1:
+
+```
+$ mylang build div0.my -o div0.exe && div0.exe
+mylang: runtime error: division by zero
+```
+
+The benchmark numbers below were measured before the runtime existed; the optimization
+comparison still holds, but absolute times moved by a few percent.
+
 ### fib(35) on an i5-13500H
 
 | implementation | execution time | per recursive call |

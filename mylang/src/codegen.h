@@ -34,24 +34,21 @@ public:
         i8_ = LLVMInt8TypeInContext(ctx_);
         i8ptr_ = LLVMPointerType(i8_, 0);
 
-        // i32 printf(const char* fmt, ...)
-        LLVMTypeRef params[1] = {i8ptr_};
-        LLVMTypeRef printf_type = LLVMFunctionType(i32_, params, 1, 1);
-        printf_ = LLVMAddFunction(mod_, "printf", printf_type);
-
-        // 打印用的格式串，按类型选：i64 / i32 / f64（bool 走 i64 打印成 1/0）
-        fmt_i64_ = FmtGlobal(".fmt.i64", "%lld\n");
-        fmt_i32_ = FmtGlobal(".fmt.i32", "%d\n");
-        fmt_f64_ = FmtGlobal(".fmt.f64", "%g\n");
-        fmt_str_ = FmtGlobal(".fmt.str", "%s\n");
-
-        if (repl_ || host_print_mode_) {
-            // 打印走宿主导出函数，避免 JIT 里的 printf 用到别的 CRT 缓冲
-            LLVMTypeRef params[1] = {i64_};
-            host_print_ = LLVMAddFunction(
-                mod_, "mylang_print_i64", LLVMFunctionType(LLVMVoidTypeInContext(ctx_),
-                                                          params, 1, 0));
-        }
+        // 静态运行时（mylangrt.lib）：AOT 由链接器解析，JIT 由宿主导出表解析
+        LLVMTypeRef void_ty = LLVMVoidTypeInContext(ctx_);
+        LLVMTypeRef dbl_ty = LLVMDoubleTypeInContext(ctx_);
+        auto decl = [&](const char* name, LLVMTypeRef param) {
+            LLVMTypeRef params[1] = {param};
+            return LLVMAddFunction(mod_, name, LLVMFunctionType(void_ty, params, 1, 0));
+        };
+        print_i64_ = decl("mylang_print_i64", i64_);
+        print_i32_ = decl("mylang_print_i32", i32_);
+        print_f64_ = decl("mylang_print_f64", dbl_ty);
+        print_bool_ = decl("mylang_print_bool", i32_);   // bool 零扩展成 i32 传入
+        print_str_ = decl("mylang_print_str", i8ptr_);
+        div_fail_ = LLVMAddFunction(
+            mod_, "mylang_div_fail",
+            LLVMFunctionType(LLVMVoidTypeInContext(ctx_), nullptr, 0, 0));
     }
 
     LLVMValueRef FmtGlobal(const char* name, const char* fmt) {
@@ -372,7 +369,9 @@ private:
         case Expr::FloatLit: return Ty::F64;
         case Expr::BoolLit: return Ty::Bool;
         case Expr::StringLit: return Ty::Str;
-        case Expr::Var: return RequireVar(e->name, e).ty;
+        case Expr::Var:
+            if (repl_) return Ty::I64;   // REPL 的变量槽位都是 i64
+            return RequireVar(e->name, e).ty;
         case Expr::Call: {
             auto it = fn_ret_.find(e->name);
             if (it == fn_ret_.end())
@@ -561,28 +560,20 @@ private:
             LLVMValueRef val = EmitExpr(s->expr.get());
             // 裸表达式语句：脚本里只求值（printf 这类调用有副作用），REPL 里才回显
             if (s->name == "__expr__" && !repl_) break;
-            if (repl_ || host_print_mode_) {
-                if (ty == Ty::F64)
-                    TypeError(s->expr.get(),
-                              "printing f64 is not supported in run/repl yet");
-                if (ty == Ty::Bool) val = LLVMBuildZExt(builder_, val, i64_, "");
-                else if (ty == Ty::I32) val = LLVMBuildSExt(builder_, val, i64_, "");
-                LLVMValueRef call_args[1] = {val};
-                LLVMBuildCall(builder_, host_print_, call_args, 1, "");
-                break;
+
+            LLVMValueRef fn = print_i64_;
+            if (ty == Ty::I32) {
+                fn = print_i32_;
+            } else if (ty == Ty::F64) {
+                fn = print_f64_;
+            } else if (ty == Ty::Bool) {
+                val = LLVMBuildZExt(builder_, val, i32_, "");
+                fn = print_bool_;
+            } else if (ty == Ty::Str) {
+                fn = print_str_;
             }
-            LLVMValueRef fmt = fmt_i64_;
-            if (ty == Ty::Str) fmt = fmt_str_;
-            if (ty == Ty::I32) fmt = fmt_i32_;
-            else if (ty == Ty::F64) fmt = fmt_f64_;
-            else if (ty == Ty::Bool) {
-                val = LLVMBuildZExt(builder_, val, i64_, "");
-                fmt = fmt_i64_;
-            }
-            LLVMValueRef idx[2] = {LLVMConstInt(i32_, 0, 0), LLVMConstInt(i32_, 0, 0)};
-            LLVMValueRef fmt_ptr = LLVMBuildGEP(builder_, fmt, idx, 2, "");
-            LLVMValueRef call_args[2] = {fmt_ptr, val};
-            LLVMBuildCall(builder_, printf_, call_args, 2, "");
+            LLVMValueRef call_args[1] = {val};
+            LLVMBuildCall(builder_, fn, call_args, 1, "");
             break;
         }
         case Stmt::Return: {
@@ -809,8 +800,27 @@ private:
                 case Tok::Plus: return LLVMBuildAdd(builder_, l, r, "add");
                 case Tok::Minus: return LLVMBuildSub(builder_, l, r, "sub");
                 case Tok::Star: return LLVMBuildMul(builder_, l, r, "mul");
-                case Tok::Slash: return LLVMBuildSDiv(builder_, l, r, "div");
-                case Tok::Percent: return LLVMBuildSRem(builder_, l, r, "rem");
+                case Tok::Slash:
+                case Tok::Percent: {
+                    // 除零检查：走到运行时，打印 "division by zero" 并退出
+                    LLVMBasicBlockRef ok_bb = LLVMAppendBasicBlockInContext(
+                        ctx_, cur_fn_, "div.ok");
+                    LLVMBasicBlockRef bad_bb = LLVMAppendBasicBlockInContext(
+                        ctx_, cur_fn_, "div.bad");
+                    LLVMValueRef is_zero = LLVMBuildICmp(
+                        builder_, LLVMIntEQ, r, LLVMConstInt(LlvmTy(op_ty), 0, 0), "dz");
+                    LLVMBuildCondBr(builder_, is_zero, bad_bb, ok_bb);
+
+                    LLVMPositionBuilderAtEnd(builder_, bad_bb);
+                    LLVMBuildCall(builder_, div_fail_, nullptr, 0, "");
+                    LLVMBuildUnreachable(builder_);
+
+                    LLVMPositionBuilderAtEnd(builder_, ok_bb);
+                    terminated_ = false;
+                    if (e->op == Tok::Slash)
+                        return LLVMBuildSDiv(builder_, l, r, "div");
+                    return LLVMBuildSRem(builder_, l, r, "rem");
+                }
                 default: break;
                 }
             }
@@ -824,9 +834,9 @@ private:
     LLVMModuleRef mod_ = nullptr;
     LLVMBuilderRef builder_ = nullptr;
     LLVMTypeRef i64_ = nullptr, i32_ = nullptr, i8_ = nullptr, i8ptr_ = nullptr;
-    LLVMValueRef printf_ = nullptr;
-    LLVMValueRef fmt_i64_ = nullptr, fmt_i32_ = nullptr, fmt_f64_ = nullptr;
-    LLVMValueRef fmt_str_ = nullptr;
+    LLVMValueRef print_i64_ = nullptr, print_i32_ = nullptr, print_f64_ = nullptr;
+    LLVMValueRef print_bool_ = nullptr, print_str_ = nullptr;
+    LLVMValueRef div_fail_ = nullptr;
     std::map<std::string, bool> fn_variadic_;
     std::map<std::string, std::vector<Ty>> fn_params_;
     std::map<std::string, Ty> fn_ret_;

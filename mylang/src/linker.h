@@ -53,13 +53,15 @@ bool LinkExe(const std::string& obj_path, const std::string& exe_path, bool verb
         std::fprintf(stderr,
                      "mylang: cannot find the bundled import libraries.\n"
                      "        expected: %s\\libs\\ (ucrt.lib, legacy_stdio_*.lib, "
-                     "kernel32.lib, chkstk.obj)\n",
+                     "kernel32.lib, mylangrt.lib, chkstk.obj)\n",
                      fs::path(_pgmptr ? _pgmptr : "").parent_path().string().c_str());
         return false;
     }
     for (const auto& dir : lib_dirs) args.push_back("/libpath:" + dir);
     args.push_back(obj_path);
-    for (const char* lib : {"ucrt.lib", "legacy_stdio_definitions.lib",
+    // mylangrt.lib 放在最前面：它依赖 ucrt 的 memcpy/strlen/malloc，
+    // 链接器要先看到它引出的未定义符号，再去后面的导入库里解析。
+    for (const char* lib : {"mylangrt.lib", "ucrt.lib", "legacy_stdio_definitions.lib",
                             "legacy_stdio_wide_specifiers.lib", "kernel32.lib",
                             "chkstk.obj"})
         args.push_back(lib);

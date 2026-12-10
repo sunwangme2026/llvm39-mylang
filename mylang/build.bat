@@ -9,6 +9,7 @@ if not exist "%OUT%" mkdir "%OUT%"
 
 cl /nologo /O2 /MD /EHsc /std:c++17 /utf-8 ^
    D:\ll39\mylang\src\main.cpp D:\ll39\mylang\src\repl.cpp ^
+   D:\ll39\mylang\runtime\rt.c /DML_RT_EXPORT ^
    /I %LLVM%\llvm-3.9.1.src\include /I %LLVM%\build\include ^
    /Fe:"%OUT%\mylang.exe" ^
    /link /LIBPATH:%LLVM%\build LLVM39ALL.lib || exit /b 1

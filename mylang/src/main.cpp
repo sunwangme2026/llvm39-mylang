@@ -20,12 +20,6 @@
 
 namespace fs = std::filesystem;
 
-// JIT 代码通过这个函数打印，输出走宿主自己的 stdout（保证与 prompt 的顺序一致）。
-// JIT 里的 printf 会按符号名解析到 msvcrt.dll 的旧版，那套 CRT 有自己的缓冲。
-extern "C" __declspec(dllexport) void mylang_print_i64(long long value) {
-    std::printf("%lld\n", value);
-    std::fflush(stdout);
-}
 
 // ============================================================ 驱动
 

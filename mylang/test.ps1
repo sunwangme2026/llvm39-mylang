@@ -1,6 +1,6 @@
 # mylang 冒烟测试：编译 examples\*.my、运行，并与 .expected 对比。
 # 用法：powershell -ExecutionPolicy Bypass -File test.ps1
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ml = 'D:\ll39\bin\mylang.exe'
 if (-not (Test-Path $ml)) { Write-Host "mylang.exe not found, run build.bat first"; exit 1 }

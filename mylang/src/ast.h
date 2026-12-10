@@ -9,7 +9,7 @@
 #include <vector>
 
 // 语言里的类型。暂时只有这四个；指针/数组/结构体在后面的批次里加。
-enum class Ty { I64, I32, F64, Bool, Str, Arr, Struct };
+enum class Ty { I64, I32, F64, Bool, Str, Arr, Struct, Ptr };
 
 inline const char* TyName(Ty t) {
     switch (t) {
@@ -19,6 +19,7 @@ inline const char* TyName(Ty t) {
     case Ty::Str: return "str";
     case Ty::Arr: return "array";
     case Ty::Struct: return "struct";
+    case Ty::Ptr: return "ptr";
     case Ty::I64:
     default: return "i64";
     }
@@ -34,7 +35,8 @@ using StmtPtr = std::unique_ptr<Stmt>;
 
 struct Expr {
     enum Kind {
-        Num, FloatLit, BoolLit, StringLit, Var, Index, Field, Binary, Unary, Call
+        Num, FloatLit, BoolLit, StringLit, Var, Index, Field, AddrOf, Deref, Binary,
+        Unary, Call
     } kind = Num;
     long long value = 0;   // Num
     double fval = 0;       // FloatLit
@@ -70,14 +72,16 @@ struct FnDecl {
 
 struct Stmt {
     enum Kind {
-        Let, Assign, IndexAssign, FieldAssign, Print, If, While, For, Block, Empty,
-        Return, Break, Continue
+        Let, Assign, IndexAssign, FieldAssign, DerefAssign, Print, If, While, For, Block,
+        Empty, Return, Break, Continue
     } kind = Empty;
     std::string name;      // Let / Assign
     Ty decl = Ty::I64;     // Let 的声明类型
     bool annotated = false;  // Let 是否写了 `: T`
     bool is_array = false;   // Let 声明的是数组
     std::string type_name;   // Let/FieldAssign 用到的结构体名或字段名
+    Ty ptr_elem = Ty::I64;   // Let 声明指针时的 pointee 类型
+    std::string ptr_name;    // pointee 是结构体时的结构体名
     Ty elem = Ty::I64;       // 数组元素类型
     long long len = 0;       // 数组长度
     ExprPtr expr;          // Let / Assign / Print / If / While 的条件

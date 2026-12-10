@@ -157,9 +157,21 @@ private:
 
     // 类型名：i64 / i32 / f64 / bool
     // 结构体名也算类型：返回 Ty::Struct，并把名字写进 *name
-    Ty ParseTypeName(std::string* name = nullptr) {
+    Ty ParseTypeName(std::string* name = nullptr, Ty* ptr_elem = nullptr) {
         const Token& t = Expect(Tok::Ident, "a type name");
         if (name) name->clear();
+        if (t.text == "ptr") {
+            // ptr<T>：T 可以是标量或结构体名
+            Expect(Tok::Lt, "'<'");
+            std::string inner;
+            const Ty elem = ParseTypeName(&inner);
+            Expect(Tok::Gt, "'>'");
+            if (ptr_elem) *ptr_elem = elem;
+            if (elem == Ty::Struct) {
+                if (name) *name = inner;
+            }
+            return Ty::Ptr;
+        }
         if (FindStruct(t.text)) {
             if (name) *name = t.text;
             return Ty::Struct;
@@ -174,7 +186,8 @@ private:
 
     // 可选 `: T`
     Ty ParseOptionalType(bool* has, bool* is_array = nullptr, Ty* elem = nullptr,
-                         long long* len = nullptr, std::string* type_name = nullptr) {
+                         long long* len = nullptr, std::string* type_name = nullptr,
+                         Ty* ptr_elem = nullptr) {
         if (is_array) *is_array = false;
         if (Accept(Tok::Colon)) {
             *has = true;
@@ -189,7 +202,7 @@ private:
                 if (len) *len = n;
                 return Ty::Arr;
             }
-            return ParseTypeName(type_name);
+            return ParseTypeName(type_name, ptr_elem);
         }
         *has = false;
         return Ty::I64;
@@ -201,8 +214,9 @@ private:
         s->kind = Stmt::Let;
         s->name = Expect(Tok::Ident, "a variable name").text;
         s->decl = ParseOptionalType(&s->annotated, &s->is_array, &s->elem, &s->len,
-                                    &s->type_name);
-        if ((s->is_array || s->decl == Ty::Struct) && Accept(Tok::Semi)) {
+                                    &s->type_name, &s->ptr_elem);
+        if ((s->is_array || s->decl == Ty::Struct || s->decl == Ty::Ptr) &&
+            Accept(Tok::Semi)) {
             s->expr = nullptr;   // `let a: [N]T;` / `let p: Point;` 全零
             return s;
         }
@@ -315,6 +329,19 @@ private:
     }
 
     StmtPtr ParseAssignOrExpr() {
+        // *p = 表达式
+        if (Cur().kind == Tok::Star && PeekAt(1).kind == Tok::Ident &&
+            PeekAt(2).kind == Tok::Assign) {
+            ++at_;                    // '*'
+            const std::string base = toks_[at_++].text;
+            ++at_;                    // '='
+            auto s = std::make_unique<Stmt>();
+            s->kind = Stmt::DerefAssign;
+            s->name = base;
+            s->value = ParseExpr();
+            Semi();
+            return s;
+        }
         // p.x = 表达式
         if (Cur().kind == Tok::Ident && PeekAt(1).kind == Tok::Dot) {
             const size_t save = at_;
@@ -427,6 +454,24 @@ private:
     }
 
     ExprPtr ParseUnary() {
+        if (Cur().kind == Tok::Amp) {
+            const Token op = toks_[at_++];
+            auto e = std::make_unique<Expr>();
+            e->kind = Expr::AddrOf;
+            e->line = op.line;
+            e->col = op.col;
+            e->lhs = ParseUnary();
+            return e;
+        }
+        if (Cur().kind == Tok::Star) {
+            const Token op = toks_[at_++];
+            auto e = std::make_unique<Expr>();
+            e->kind = Expr::Deref;
+            e->line = op.line;
+            e->col = op.col;
+            e->lhs = ParseUnary();
+            return e;
+        }
         if (Cur().kind == Tok::Minus) {
             const Token op_tok = toks_[at_++];
             auto e = std::make_unique<Expr>();

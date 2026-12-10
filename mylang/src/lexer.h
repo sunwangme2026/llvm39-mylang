@@ -173,6 +173,7 @@ private:
             }
             break;
         case '*': t.kind = Tok::Star; break;
+        case '&': t.kind = Tok::Amp; break;
         case '/': t.kind = Tok::Slash; break;
         case '%': t.kind = Tok::Percent; break;
         case '=':

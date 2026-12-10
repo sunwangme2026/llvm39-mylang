@@ -1,0 +1,26 @@
+// ptr.my —— 指针：&x、*p 读写、结构体指针的字段访问
+// 期望输出：
+//   42          （通过指针改值）
+//   7           （& 指向同一个变量）
+//   3           （p.x 通过指针读）
+//   4           （p.y）
+//   12          （点积后 print）
+
+let x: i64 = 41;
+let p: ptr<i64>;
+p = &x;
+*p = 42;
+print(x);
+print(*p);
+
+struct Point { x: i64, y: i64 }
+
+let pt: Point;
+pt.x = 3;
+pt.y = 4;
+
+let q: ptr<Point>;
+q = &pt;
+print(q.x);
+print(q.y);
+print(q.x * q.y + 0);

@@ -96,6 +96,25 @@ p.y = 4;
 print(p.x * p.y);  // 12
 ```
 
+Pointers work for locals and struct fields:
+
+`
+let x: i64 = 41;
+let p: ptr<i64>;
+p = &x;
+*p = 42;            // writes through the pointer
+print(x);           // 42
+
+struct Point { x: i64, y: i64 }
+let pt: Point;
+let q: ptr<Point>;
+q = &pt;
+q.x = 3;            // auto-dereferenced field write
+`
+
+Every dereference is null-checked (mylang: runtime error: null pointer dereference,
+exit status 1).
+
 Still missing: general pointers (`&x` / `*p`), array parameters/returns, a standard
 library, and a module system. Default optimization is `-O1`; `-O0`..`-O3` selectable.
 

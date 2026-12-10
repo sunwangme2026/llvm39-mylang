@@ -66,6 +66,12 @@ ML_API void mylang_bounds_fail(long long index, long long length) {
     exit(1);
 }
 
+ML_API void mylang_null_fail(void) {
+    fprintf(stderr, "mylang: runtime error: null pointer dereference\n");
+    fflush(stderr);
+    exit(1);
+}
+
 ML_API void mylang_div_fail(void) {
     fprintf(stderr, "mylang: runtime error: division by zero\n");
     fflush(stderr);

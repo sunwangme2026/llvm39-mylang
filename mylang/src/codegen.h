@@ -38,6 +38,7 @@ public:
         LLVMTypeRef void_ty = LLVMVoidTypeInContext(ctx_);
         LLVMTypeRef dbl_ty = LLVMDoubleTypeInContext(ctx_);
         LLVMTypeRef params2[2] = {i64_, i64_};
+        LLVMTypeRef panic_params[1] = {i8ptr_};
         auto decl = [&](const char* name, LLVMTypeRef param) {
             LLVMTypeRef params[1] = {param};
             return LLVMAddFunction(mod_, name, LLVMFunctionType(void_ty, params, 1, 0));
@@ -47,6 +48,12 @@ public:
         print_f64_ = decl("mylang_print_f64", dbl_ty);
         print_bool_ = decl("mylang_print_bool", i32_);   // bool 零扩展成 i32 传入
         print_str_ = decl("mylang_print_str", i8ptr_);
+        null_fail_ = LLVMAddFunction(
+            mod_, "mylang_null_fail",
+            LLVMFunctionType(LLVMVoidTypeInContext(ctx_), nullptr, 0, 0));
+        panic_ = LLVMAddFunction(
+            mod_, "mylang_panic",
+            LLVMFunctionType(LLVMVoidTypeInContext(ctx_), panic_params, 1, 0));
         bounds_fail_ = LLVMAddFunction(
             mod_, "mylang_bounds_fail",
             LLVMFunctionType(LLVMVoidTypeInContext(ctx_), params2, 2, 0));
@@ -390,6 +397,12 @@ private:
     // 结构体字段类型（base 是结构体变量名，field 是字段名）
     Ty FieldType(const std::string& base, const std::string& field, const Expr* at) {
         const VarInfo& v = RequireVar(base, at);
+        if (v.ty == Ty::Ptr && v.elem == Ty::Struct) {
+            auto it = field_types_.find(v.type_name + "." + field);
+            if (it == field_types_.end())
+                TypeError(at, "struct '" + v.type_name + "' has no field '" + field + "'");
+            return it->second;
+        }
         if (v.ty != Ty::Struct)
             TypeError(at, "'" + base + "' is not a struct");
         auto it = field_types_.find(v.type_name + "." + field);
@@ -409,6 +422,17 @@ private:
         case Expr::FloatLit: return Ty::F64;
         case Expr::BoolLit: return Ty::Bool;
         case Expr::StringLit: return Ty::Str;
+        case Expr::AddrOf: {
+            const Expr* base = e->lhs.get();
+            if (base->kind != Expr::Var) TypeError(e, "'&' needs a variable");
+            RequireVar(base->name, base);
+            return Ty::Ptr;
+        }
+        case Expr::Deref: {
+            const VarInfo& v = RequireVar(e->lhs->name, e->lhs.get());
+            if (v.ty != Ty::Ptr) TypeError(e, "'*' needs a pointer");
+            return v.elem;
+        }
         case Expr::Field: {
             const Expr* base = e->lhs.get();
             if (base->kind != Expr::Var) TypeError(e, "only named structs can be accessed");
@@ -580,6 +604,36 @@ private:
         return EmitExpr(e);
     }
 
+    LLVMTypeRef PtrTyFor(Ty elem, const std::string& name) {
+        if (elem == Ty::Struct) {
+            auto it = struct_types_.find(name);
+            if (it == struct_types_.end())
+                g_diag.Fail(1, 1, "unknown struct '" + name + "'");
+            return LLVMPointerType(it->second, 0);
+        }
+        return LLVMPointerType(LlvmTy(elem), 0);
+    }
+
+    // 解引用前的空指针检查
+    LLVMValueRef EmitNullCheck(LLVMValueRef ptr, const Expr* at) {
+        LLVMBasicBlockRef ok_bb =
+            LLVMAppendBasicBlockInContext(ctx_, cur_fn_, "ptr.ok");
+        LLVMBasicBlockRef bad_bb =
+            LLVMAppendBasicBlockInContext(ctx_, cur_fn_, "ptr.null");
+        LLVMValueRef is_null =
+            LLVMBuildICmp(builder_, LLVMIntEQ, ptr, LLVMConstNull(LLVMTypeOf(ptr)), "null");
+        LLVMBuildCondBr(builder_, is_null, bad_bb, ok_bb);
+
+        LLVMPositionBuilderAtEnd(builder_, bad_bb);
+        LLVMBuildCall(builder_, null_fail_, nullptr, 0, "");
+        LLVMBuildUnreachable(builder_);
+
+        LLVMPositionBuilderAtEnd(builder_, ok_bb);
+        terminated_ = false;
+        (void)at;
+        return ptr;
+    }
+
     // 越界检查：idx 必须落在 [0, len)，否则调用 mylang_bounds_fail 并退出
     LLVMValueRef EmitCheckedIndex(LLVMValueRef idx, long long len) {
         LLVMBasicBlockRef ok_bb =
@@ -620,6 +674,18 @@ private:
                 BindVar(s->name, slot, Ty::Arr, s->elem, s->len);
                 break;
             }
+            if (s->decl == Ty::Ptr) {
+                if (repl_) TypeError(s->expr.get(), "pointers are not supported in the REPL");
+                LLVMTypeRef ptr_ty = PtrTyFor(s->ptr_elem, s->type_name);
+                LLVMValueRef slot = LLVMBuildAlloca(builder_, ptr_ty, s->name.c_str());
+                if (s->expr) {
+                    LLVMBuildStore(builder_, EmitExprAs(s->expr.get(), Ty::Ptr), slot);
+                } else {
+                    LLVMBuildStore(builder_, LLVMConstNull(ptr_ty), slot);
+                }
+                BindVar(s->name, slot, Ty::Ptr, s->ptr_elem, 0, s->type_name);
+                break;
+            }
             if (s->decl == Ty::Struct) {
                 if (repl_) TypeError(s->expr.get(), "structs are not supported in the REPL");
                 if (s->expr) TypeError(s->expr.get(), "struct literals are not supported yet");
@@ -655,15 +721,29 @@ private:
             }
             break;
         }
+        case Stmt::DerefAssign: {
+            const VarInfo& v = RequireVar(s->name, s->value.get());
+            if (v.ty != Ty::Ptr)
+                TypeError(s->value.get(), "'*' needs a pointer");
+            LLVMValueRef raw = LLVMBuildLoad(builder_, v.slot, "ptr");
+            LLVMValueRef ptr = EmitNullCheck(raw, s->value.get());
+            LLVMBuildStore(builder_, EmitExprAs(s->value.get(), v.elem), ptr);
+            break;
+        }
         case Stmt::FieldAssign: {
             const VarInfo& v = RequireVar(s->name, s->value.get());
-            if (v.ty != Ty::Struct)
+            if (v.ty != Ty::Struct && !(v.ty == Ty::Ptr && v.elem == Ty::Struct))
                 TypeError(s->value.get(), "'" + s->name + "' is not a struct");
             const Ty ft = FieldType(s->name, s->type_name, s->value.get());
             const int idx = struct_fields_[v.type_name].at(s->type_name);
             LLVMValueRef gep_idx[2] = {LLVMConstInt(i32_, 0, 0),
                                        LLVMConstInt(i32_, idx, 0)};
-            LLVMValueRef ptr = LLVMBuildGEP(builder_, v.slot, gep_idx, 2, "field");
+            LLVMValueRef base_ptr = v.slot;
+            if (v.ty == Ty::Ptr) {
+                base_ptr = LLVMBuildLoad(builder_, v.slot, "obj");
+                base_ptr = EmitNullCheck(base_ptr, s->value.get());
+            }
+            LLVMValueRef ptr = LLVMBuildGEP(builder_, base_ptr, gep_idx, 2, "field");
             LLVMBuildStore(builder_, EmitExprAs(s->value.get(), ft), ptr);
             break;
         }
@@ -844,13 +924,28 @@ private:
         case Expr::Num: return LLVMConstInt(i64_, (unsigned long long)e->value, 0);
         case Expr::FloatLit: return LLVMConstReal(LlvmTy(Ty::F64), e->fval);
         case Expr::BoolLit: return LLVMConstInt(LlvmTy(Ty::Bool), e->bval ? 1 : 0, 0);
+        case Expr::AddrOf: {
+            const VarInfo& v = RequireVar(e->lhs->name, e->lhs.get());
+            return v.slot;
+        }
+        case Expr::Deref: {
+            const VarInfo& v = RequireVar(e->lhs->name, e->lhs.get());
+            LLVMValueRef raw = LLVMBuildLoad(builder_, v.slot, "ptr");
+            LLVMValueRef ptr = EmitNullCheck(raw, e);
+            return LLVMBuildLoad(builder_, ptr, "deref");
+        }
         case Expr::Field: {
             const Expr* base = e->lhs.get();
             const VarInfo& v = RequireVar(base->name, base);
             const int idx = struct_fields_[v.type_name].at(e->name);
             LLVMValueRef gep_idx[2] = {LLVMConstInt(i32_, 0, 0),
                                        LLVMConstInt(i32_, idx, 0)};
-            LLVMValueRef ptr = LLVMBuildGEP(builder_, v.slot, gep_idx, 2, "field");
+            LLVMValueRef base_ptr = v.slot;
+            if (v.ty == Ty::Ptr) {
+                base_ptr = LLVMBuildLoad(builder_, v.slot, "obj");
+                base_ptr = EmitNullCheck(base_ptr, e);
+            }
+            LLVMValueRef ptr = LLVMBuildGEP(builder_, base_ptr, gep_idx, 2, "field");
             return LLVMBuildLoad(builder_, ptr, "load");
         }
         case Expr::Index: {
@@ -978,6 +1073,8 @@ private:
     LLVMValueRef print_bool_ = nullptr, print_str_ = nullptr;
     LLVMValueRef div_fail_ = nullptr;
     LLVMValueRef bounds_fail_ = nullptr;
+    LLVMValueRef panic_ = nullptr;
+    LLVMValueRef null_fail_ = nullptr;
     std::map<std::string, bool> fn_variadic_;
     std::map<std::string, std::vector<Ty>> fn_params_;
     std::map<std::string, Ty> fn_ret_;

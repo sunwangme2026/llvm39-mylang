@@ -40,6 +40,7 @@ enum class Tok {
     Plus,
     Minus,
     Star,
+    Amp,
     Slash,
     Percent,
     Lt,

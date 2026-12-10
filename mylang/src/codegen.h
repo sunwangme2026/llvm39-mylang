@@ -440,7 +440,9 @@ private:
         }
     }
 
-    // 这个字符串表达式是否可能指向只读的字面量（字面量本身，或继承了标记的变量）
+    // 这个字符串表达式是否指向只读的字面量（字面量本身，或当前装着字面量的变量）。
+    // 注意：标记跟随当前值，不做控制流分析——分支里赋过字面量而静态路径看不到的情况
+    // 不会报错，那种情况下用户自己承担风险。
     bool HoldsStringLiteral(const Expr* e) {
         if (e->kind == Expr::StringLit) return true;
         if (e->kind == Expr::Var) {
@@ -934,8 +936,8 @@ private:
                 LLVMValueRef slot = LLVMBuildAlloca(builder_, LlvmTy(ty), s->name.c_str());
                 LLVMBuildStore(builder_, val, slot);
                 BindVar(s->name, slot, ty);
-                if (ty == Ty::Str && HoldsStringLiteral(s->expr.get()))
-                    SetLiteralStr(s->name, true);
+                if (ty == Ty::Str)
+                    SetLiteralStr(s->name, HoldsStringLiteral(s->expr.get()));
             }
             break;
         }
@@ -951,8 +953,8 @@ private:
                                    v.slot);
                 } else {
                     LLVMBuildStore(builder_, EmitExprAs(s->expr.get(), v.ty), v.slot);
-                    if (v.ty == Ty::Str && HoldsStringLiteral(s->expr.get()))
-                        SetLiteralStr(s->name, true);
+                    if (v.ty == Ty::Str)
+                        SetLiteralStr(s->name, HoldsStringLiteral(s->expr.get()));
                 }
             }
             break;

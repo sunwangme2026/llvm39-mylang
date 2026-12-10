@@ -95,6 +95,17 @@ public:
 
     // 生成 main 函数
     LLVMValueRef EmitProgram(const std::vector<StmtPtr>& prog) {
+        // 用户自己写了 fn main 吗（此时 fn_params_/fn_ret_ 里还是它的签名）
+        const bool has_user_main = fn_values_.count("main") > 0;
+        Ty user_main_ret = Ty::I64;
+        if (has_user_main) {
+            if (!fn_params_["main"].empty())
+                g_diag.Fail(1, 1, "'main' must not take parameters");
+            user_main_ret = fn_ret_["main"].ty;
+            if (user_main_ret != Ty::I32 && user_main_ret != Ty::I64)
+                g_diag.Fail(1, 1, "'main' must return i32 or i64");
+        }
+
         LLVMTypeRef main_type = LLVMFunctionType(i32_, nullptr, 0, 0);
         LLVMValueRef main_fn = LLVMAddFunction(mod_, "main", main_type);
         cur_fn_ = main_fn;
@@ -110,7 +121,16 @@ public:
         EnterScope();
         for (const auto& s : prog) EmitStmt(s.get());
         LeaveScope();
-        LLVMBuildRet(builder_, LLVMConstInt(i32_, 0, 0));
+
+        if (has_user_main) {
+            LLVMValueRef rc = LLVMBuildCall(builder_, fn_values_["main"], nullptr, 0,
+                                            "rc");
+            if (user_main_ret == Ty::I64)
+                rc = LLVMBuildTrunc(builder_, rc, i32_, "exit");
+            LLVMBuildRet(builder_, rc);
+        } else {
+            LLVMBuildRet(builder_, LLVMConstInt(i32_, 0, 0));
+        }
 
         // lld 3.9 不会合成 MSVC 的 CFG 表符号，自己定义成空表（link.exe 会自动合成，lld 不会）
         AddGuardStubs();
@@ -168,9 +188,11 @@ public:
             LLVMTypeRef fn_type = LLVMFunctionType(
                 LlvmTyOf(ret), params.empty() ? nullptr : params.data(),
                 (unsigned)params.size(), fn.variadic ? 1 : 0);
+            // 用户的 main 用 mylang_main 作符号名，避免和 C 入口的 main 冲突
+            const std::string symbol = (fn.name == "main") ? "mylang_main" : fn.name;
             // 模块里可能已经有同名声明（例如内置的 printf），复用它避免 printf.1
-            LLVMValueRef fnv = LLVMGetNamedFunction(mod_, fn.name.c_str());
-            if (!fnv) fnv = LLVMAddFunction(mod_, fn.name.c_str(), fn_type);
+            LLVMValueRef fnv = LLVMGetNamedFunction(mod_, symbol.c_str());
+            if (!fnv) fnv = LLVMAddFunction(mod_, symbol.c_str(), fn_type);
             fn_values_[fn.name] = fnv;
             fn_params_[fn.name] = pinfo;
             fn_ret_[fn.name] = ret;

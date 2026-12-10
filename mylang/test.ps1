@@ -1,4 +1,5 @@
-# mylang 冒烟测试：编译 examples\*.my、运行，并与 .expected 对比。
+# mylang 冒烟测试：编译 examples\*.my、运行，并与 .expected 对比输出。
+# 退出码默认要求 0；若存在 examples\<名字>.exit，则按里面的数字比对。
 # 用法：powershell -ExecutionPolicy Bypass -File test.ps1
 $ErrorActionPreference = 'Continue'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -19,7 +20,15 @@ foreach ($src in Get-ChildItem (Join-Path $here 'examples\*.my')) {
         $failed++; continue
     }
     $actual = & $exe 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0) { Write-Host "    RUN FAILED (exit $LASTEXITCODE)"; $failed++; continue }
+    $code = $LASTEXITCODE
+
+    $expectedCode = 0
+    $exitPath = Join-Path $here "examples\$name.exit"
+    if (Test-Path $exitPath) { $expectedCode = [int]((Get-Content $exitPath -Raw).Trim()) }
+    if ($code -ne $expectedCode) {
+        Write-Host "    EXIT CODE $code, expected $expectedCode"
+        $failed++
+    }
 
     $expectedPath = Join-Path $here "examples\$name.expected"
     if (Test-Path $expectedPath) {
@@ -29,10 +38,10 @@ foreach ($src in Get-ChildItem (Join-Path $here 'examples\*.my')) {
             Write-Host "    expected:"; $expected -split "`n" | ForEach-Object { "      $_" }
             Write-Host "    actual:";   $actual   -split "`n" | ForEach-Object { "      $_" }
             $failed++
-        } else {
+        } elseif ($code -eq $expectedCode) {
             Write-Host "    ok"
         }
-    } else {
+    } elseif ($code -eq $expectedCode) {
         Write-Host "    ok (no .expected)"
     }
 }

@@ -1,0 +1,18 @@
+// main.my —— 用户自己写 main
+// 期望输出（顺序）：
+//   100        （顶层语句先跑，相当于初始化）
+//   42         （main 里打印）
+//   9          （调用普通函数）
+//   退出码 3   （main 的返回值就是进程退出码）
+
+fn square(x: i64) -> i64 {
+    return x * x;
+}
+
+fn main() -> i64 {
+    print(6 * 7);
+    print(square(3));
+    return 3;
+}
+
+print(100);

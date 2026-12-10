@@ -1,0 +1,26 @@
+// strings.my —— 字符串：长度、比较、拼接、打印
+// 期望输出：
+//   11          （len("hello world")）
+//   true        （内容相等）
+//   false       （内容不等）
+//   hello, mylang!
+//   abcabc
+
+extern fn printf(fmt: str, ...) -> i32;
+
+let s: str = "hello world";
+print(len(s));
+
+// == 比较的是内容，不是地址
+let a: str = "abc";
+let b: str = "abc";
+print(a == b);
+print(a == s);
+
+// 拼接
+let greeting: str = "hello" + ", " + "mylang" + "!";
+print(greeting);
+
+// 拼接结果也能用 printf 打
+let c: str = "abc" + "abc";
+printf("%s\n", c);

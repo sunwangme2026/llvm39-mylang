@@ -49,6 +49,16 @@ public:
         print_bool_ = decl("mylang_print_bool", i32_);   // bool 零扩展成 i32 传入
         print_str_ = decl("mylang_print_str", i8ptr_);
 
+        // 字符串：len / eq / concat
+        LLVMTypeRef one_ptr[1] = {i8ptr_};
+        LLVMTypeRef two_ptr[2] = {i8ptr_, i8ptr_};
+        str_len_ = LLVMAddFunction(
+            mod_, "mylang_str_len", LLVMFunctionType(i64_, one_ptr, 1, 0));
+        str_eq_ = LLVMAddFunction(
+            mod_, "mylang_str_eq", LLVMFunctionType(i32_, two_ptr, 2, 0));
+        str_concat_ = LLVMAddFunction(
+            mod_, "mylang_str_concat", LLVMFunctionType(i8ptr_, two_ptr, 2, 0));
+
         // 内存：i8* mylang_alloc(i64) / void mylang_free(i8*)
         LLVMTypeRef alloc_params[1] = {i64_};
         alloc_ = LLVMAddFunction(mod_, "mylang_alloc",
@@ -539,6 +549,7 @@ private:
             if (repl_) return Ty::I64;   // REPL 的变量槽位都是 i64
             return RequireVar(e->name, e).ty;
         case Expr::Call: {
+            if (e->name == "len") return Ty::I64;
             if (e->name == "free") return Ty::I64;   // 语句里丢弃返回值
             if (e->name == "alloc") return Ty::Ptr;  // 真正的类型由上下文给出
             auto it = fn_ret_.find(e->name);
@@ -571,6 +582,15 @@ private:
             TypeError(e, std::string("operand types differ: ") + TyName(l) + " vs " +
                              TyName(r) + " (no implicit conversion)");
         *operand_ty = l;
+        if (l == Ty::Str) {
+            if (IsComparison(e->op)) {
+                if (e->op != Tok::EqEq && e->op != Tok::NotEq)
+                    TypeError(e, "only == and != can compare strings");
+                return Ty::Bool;
+            }
+            if (e->op == Tok::Plus) return Ty::Str;   // 拼接
+            TypeError(e, "strings support +, == and != only");
+        }
         if (IsComparison(e->op)) {
             if (l == Ty::Bool && e->op != Tok::EqEq && e->op != Tok::NotEq)
                 TypeError(e, "only == and != can compare bools");
@@ -1201,6 +1221,13 @@ private:
             return LLVMBuildLoad(builder_, v.slot, e->name.c_str());
         }
         case Expr::Call: {
+            if (e->name == "len") {
+                if (e->args.size() != 1) TypeError(e, "len expects one argument");
+                if (TypeOf(e->args[0].get()) != Ty::Str)
+                    TypeError(e->args[0].get(), "len expects a string");
+                LLVMValueRef s = EmitExpr(e->args[0].get());
+                return LLVMBuildCall(builder_, str_len_, &s, 1, "len");
+            }
             if (e->name == "free") {
                 if (e->args.size() != 1) TypeError(e, "free expects one argument");
                 LLVMValueRef p = EmitExpr(e->args[0].get());
@@ -1269,6 +1296,17 @@ private:
             const Ty res = BinaryType(e, &op_ty);
             LLVMValueRef l = EmitExprAs(e->lhs.get(), op_ty);
             LLVMValueRef r = EmitExprAs(e->rhs.get(), op_ty);
+            if (op_ty == Ty::Str) {
+                LLVMValueRef str_args[2] = {l, r};
+                if (e->op == Tok::Plus)
+                    return LLVMBuildCall(builder_, str_concat_, str_args, 2, "concat");
+                LLVMValueRef eq = LLVMBuildCall(builder_, str_eq_, str_args, 2, "streq");
+                LLVMValueRef as_bool =
+                    LLVMBuildICmp(builder_, LLVMIntNE, eq, LLVMConstInt(i32_, 0, 0), "cmp");
+                if (e->op == Tok::EqEq) return as_bool;
+                return LLVMBuildXor(builder_, as_bool, LLVMConstInt(
+                    LLVMInt1TypeInContext(ctx_), 1, 0), "not");
+            }
             if (res == Ty::Bool) {
                 if (op_ty == Ty::F64)
                     return LLVMBuildFCmp(builder_, FcmpPred(e->op), l, r, "cmp");
@@ -1329,6 +1367,9 @@ private:
     LLVMValueRef panic_ = nullptr;
     LLVMValueRef null_fail_ = nullptr;
     LLVMValueRef alloc_ = nullptr;
+    LLVMValueRef str_len_ = nullptr;
+    LLVMValueRef str_eq_ = nullptr;
+    LLVMValueRef str_concat_ = nullptr;
     LLVMValueRef free_ = nullptr;
     LLVMTargetDataRef target_data_ = nullptr;
     std::map<std::string, bool> fn_variadic_;

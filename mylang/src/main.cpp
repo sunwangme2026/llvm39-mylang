@@ -2,6 +2,7 @@
 
 #include "codegen.h"
 #include "diag.h"
+#include "jitsyms.h"
 #include "lexer.h"
 #include "linker.h"
 #include "parser.h"
@@ -149,6 +150,7 @@ int main(int argc, char** argv) {
 
     if (cmd == "run") {
         LLVMLinkInMCJIT();
+    InstallJitSymbols();   // printf/malloc 等钉到宿主 CRT
         LLVMInitializeNativeTarget();
         LLVMInitializeNativeAsmPrinter();
         LLVMModuleRef mod = cg.module();

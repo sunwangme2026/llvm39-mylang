@@ -5,6 +5,7 @@
 #include "codegen.h"
 #include "lexer.h"
 #include "parser.h"
+#include "jitsyms.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -53,6 +54,7 @@ void RunRepl() {
         if (names.size() != cells.size()) cells.resize(names.size(), 0);
 
         LLVMLinkInMCJIT();
+    InstallJitSymbols();   // printf/malloc 等钉到宿主 CRT
         LLVMInitializeNativeTarget();
         LLVMInitializeNativeAsmPrinter();
         LLVMInitializeNativeAsmParser();

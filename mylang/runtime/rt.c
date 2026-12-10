@@ -10,6 +10,7 @@
 // 注意：这里刻意不调用 memcpy/strlen/strcmp —— 生成的 exe 只带最小导入库，
 // 这些符号不保证能解析，所以字符串操作自己写循环。
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -132,3 +133,21 @@ ML_API const char* mylang_str_concat(const char* a, const char* b) {
     out[i] = '\0';
     return out;
 }
+
+// ---------------------------------------------------------------- JIT 符号转发
+// JIT 按名字查 printf/malloc 时会落到 msvcrt.dll 的旧版：printf 缓冲不同、malloc 堆不同
+// （跨堆 free 会崩）。这里转发到宿主自己的 CRT，供 InstallJitSymbols() 注册。
+int mylang_printf_fwd(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    const int r = vprintf(fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+int mylang_puts_fwd(const char* s) { return puts(s); }
+int mylang_putchar_fwd(int c) { return putchar(c); }
+void* mylang_malloc_fwd(size_t bytes) { return malloc(bytes); }
+void* mylang_realloc_fwd(void* p, size_t bytes) { return realloc(p, bytes); }
+void* mylang_calloc_fwd(size_t n, size_t size) { return calloc(n, size); }
+void mylang_free_fwd(void* p) { free(p); }

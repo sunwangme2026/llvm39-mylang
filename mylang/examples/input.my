@@ -1,4 +1,4 @@
-// input.my —— 输入：input() 读一行，to_int() 转整数
+// input.my —— 输入：input() 读一行，to_int64() 转整数
 // 配合 input.in 使用：
 //   mylang build input.my -o input.exe
 //   input.exe < input.in
@@ -10,8 +10,8 @@
 let name: str = input();
 print("hello, " + name);
 
-let a: i64 = to_int(input());
-let b: i64 = to_int(input());
+let a: i64 = to_int64(input());
+let b: i64 = to_int64(input());
 print(a + b);
 
 let tail: str = input();

@@ -100,8 +100,8 @@ ML_API const char* mylang_read_line(void) {
 }
 
 // 十进制解析；失败直接报运行时错误
-ML_API long long mylang_to_int(const char* s) {
-    if (!s) mylang_panic("to_int: null string");
+ML_API long long mylang_to_int64(const char* s) {
+    if (!s) mylang_panic("to_int64: null string");
     long long v = 0;
     int sign = 1;
     int digits = 0;
@@ -116,7 +116,7 @@ ML_API long long mylang_to_int(const char* s) {
         ++digits;
     }
     while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') ++s;
-    if (digits == 0 || *s != '\0') mylang_panic("to_int: not an integer");
+    if (digits == 0 || *s != '\0') mylang_panic("to_int64: not an integer");
     return sign * v;
 }
 

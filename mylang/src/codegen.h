@@ -440,9 +440,14 @@ private:
         }
     }
 
-    // 只认纯字面量：拼接（a + b）的结果是新分配的堆内存
-    static bool IsStringLiteralExpr(const Expr* e) {
-        return e->kind == Expr::StringLit;
+    // 这个字符串表达式是否可能指向只读的字面量（字面量本身，或继承了标记的变量）
+    bool HoldsStringLiteral(const Expr* e) {
+        if (e->kind == Expr::StringLit) return true;
+        if (e->kind == Expr::Var) {
+            const VarInfo& v = RequireVar(e->name, e);
+            return v.ty == Ty::Str && v.literal_str;
+        }
+        return false;   // 拼接结果是新分配的堆内存
     }
 
     const VarInfo& RequireVar(const std::string& name, const Expr* at) {
@@ -929,8 +934,8 @@ private:
                 LLVMValueRef slot = LLVMBuildAlloca(builder_, LlvmTy(ty), s->name.c_str());
                 LLVMBuildStore(builder_, val, slot);
                 BindVar(s->name, slot, ty);
-                if (ty == Ty::Str)
-                    SetLiteralStr(s->name, IsStringLiteralExpr(s->expr.get()));
+                if (ty == Ty::Str && HoldsStringLiteral(s->expr.get()))
+                    SetLiteralStr(s->name, true);
             }
             break;
         }
@@ -946,8 +951,8 @@ private:
                                    v.slot);
                 } else {
                     LLVMBuildStore(builder_, EmitExprAs(s->expr.get(), v.ty), v.slot);
-                    if (v.ty == Ty::Str)
-                        SetLiteralStr(s->name, IsStringLiteralExpr(s->expr.get()));
+                    if (v.ty == Ty::Str && HoldsStringLiteral(s->expr.get()))
+                        SetLiteralStr(s->name, true);
                 }
             }
             break;
@@ -1260,8 +1265,9 @@ private:
                     const VarInfo& v = RequireVar(arg->name, arg);
                     if (v.ty == Ty::Str && v.literal_str)
                         TypeError(arg, "'" + arg->name +
-                                           "' holds a string literal; only alloc()/'+' "
-                                           "results may be freed");
+                                           "' may point at a string literal (it was "
+                                           "assigned one, or copied from one); only "
+                                           "alloc()/'+' results may be freed");
                 }
                 LLVMValueRef p = EmitExpr(e->args[0].get());
                 if (LLVMGetTypeKind(LLVMTypeOf(p)) != LLVMPointerTypeKind)

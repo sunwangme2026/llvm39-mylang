@@ -199,6 +199,11 @@ No GC, no type metadata, no startup code — just a few C functions. The same `r
 compiled into `mylang.exe` with `ML_RT_EXPORT`, so the JIT resolves the *identical* symbol
 names from the host's export table: AOT and JIT run the same code path.
 
+The JIT also pins `printf`, `puts`, `malloc`, `realloc`, `calloc` and `free` to the host CRT
+through `LLVMAddSymbol` (`src/jitsyms.h`). Without that, MCJIT would resolve a user-declared
+`extern fn printf` to `msvcrt.dll` — a second stdout buffer, and a second heap that makes
+`extern malloc` + builtin `free` crash.
+
 Because printing moved out of the code generator, generated exes got **smaller**: a
 `hello`/`fib` exe is 4,096 bytes, `types.my` 4,608 bytes (was 6,656 before the runtime).
 

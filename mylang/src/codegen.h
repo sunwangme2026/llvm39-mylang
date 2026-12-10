@@ -94,6 +94,27 @@ public:
         return main_fn;
     }
 
+    // 声明所有结构体（字段目前只支持标量）
+    void DeclareStructs(const std::vector<StructDecl>& decls) {
+        for (const StructDecl& sd : decls) {
+            LLVMTypeRef ty = LLVMStructCreateNamed(ctx_, sd.name.c_str());
+            struct_types_[sd.name] = ty;
+            std::vector<LLVMTypeRef> elements;
+            std::map<std::string, int> index;
+            for (size_t i = 0; i < sd.fields.size(); ++i) {
+                const FieldDecl& f = sd.fields[i];
+                if (f.ty == Ty::Struct || f.ty == Ty::Arr)
+                    g_diag.Fail(1, 1, "struct field '" + f.name +
+                                          "' must be a scalar type for now");
+                elements.push_back(LlvmTy(f.ty));
+                index[f.name] = (int)i;
+                field_types_[sd.name + "." + f.name] = f.ty;
+            }
+            LLVMStructSetBody(ty, elements.data(), (unsigned)elements.size(), 0);
+            struct_fields_[sd.name] = index;
+        }
+    }
+
     // 先把所有函数声明好（这样递归调用 / 前向调用都没问题）
     void DeclareFunctions(const std::vector<FnDecl>& fns) {
         for (const FnDecl& fn : fns) {
@@ -291,6 +312,7 @@ private:
         Ty ty = Ty::I64;
         Ty elem = Ty::I64;      // ty == Ty::Arr 时的元素类型
         long long len = 0;      // ty == Ty::Arr 时的长度
+        std::string type_name;  // ty == Ty::Struct 时的结构体名
     };
 
     // 变量表：作用域栈。REPL 模式走宿主槽位，不用这个。
@@ -301,9 +323,9 @@ private:
         if (!scopes_.empty()) scopes_.pop_back();
     }
     void BindVar(const std::string& name, LLVMValueRef slot, Ty ty, Ty elem = Ty::I64,
-                 long long len = 0) {
+                 long long len = 0, const std::string& type_name = "") {
         if (scopes_.empty()) EnterScope();
-        scopes_.back()[name] = VarInfo{slot, ty, elem, len};
+        scopes_.back()[name] = VarInfo{slot, ty, elem, len, type_name};
     }
     const VarInfo* FindVar(const std::string& name) const {
         for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
@@ -365,6 +387,17 @@ private:
         }
     }
 
+    // 结构体字段类型（base 是结构体变量名，field 是字段名）
+    Ty FieldType(const std::string& base, const std::string& field, const Expr* at) {
+        const VarInfo& v = RequireVar(base, at);
+        if (v.ty != Ty::Struct)
+            TypeError(at, "'" + base + "' is not a struct");
+        auto it = field_types_.find(v.type_name + "." + field);
+        if (it == field_types_.end())
+            TypeError(at, "struct '" + v.type_name + "' has no field '" + field + "'");
+        return it->second;
+    }
+
     [[noreturn]] void TypeError(const Expr* e, const std::string& msg) {
         g_diag.Fail(e ? e->line : 1, e ? e->col : 1, msg);
     }
@@ -376,6 +409,11 @@ private:
         case Expr::FloatLit: return Ty::F64;
         case Expr::BoolLit: return Ty::Bool;
         case Expr::StringLit: return Ty::Str;
+        case Expr::Field: {
+            const Expr* base = e->lhs.get();
+            if (base->kind != Expr::Var) TypeError(e, "only named structs can be accessed");
+            return FieldType(base->name, e->name, e);
+        }
         case Expr::Index: {
             const Expr* base = e->lhs.get();
             if (base->kind != Expr::Var) TypeError(e, "only named arrays can be indexed");
@@ -582,6 +620,18 @@ private:
                 BindVar(s->name, slot, Ty::Arr, s->elem, s->len);
                 break;
             }
+            if (s->decl == Ty::Struct) {
+                if (repl_) TypeError(s->expr.get(), "structs are not supported in the REPL");
+                if (s->expr) TypeError(s->expr.get(), "struct literals are not supported yet");
+                auto it = struct_types_.find(s->type_name);
+                if (it == struct_types_.end())
+                    TypeError(s->expr.get(), "unknown struct '" + s->type_name + "'");
+                LLVMValueRef slot =
+                    LLVMBuildAlloca(builder_, it->second, s->name.c_str());
+                LLVMBuildStore(builder_, LLVMConstNull(it->second), slot);
+                BindVar(s->name, slot, Ty::Struct, Ty::I64, 0, s->type_name);
+                break;
+            }
             Ty ty = s->annotated ? s->decl : TypeOf(s->expr.get());
             if (repl_ && ty != Ty::I64)
                 TypeError(s->expr.get(), "the REPL only supports i64 variables");
@@ -603,6 +653,18 @@ private:
                 const VarInfo& v = RequireVar(s->name, s->expr.get());
                 LLVMBuildStore(builder_, EmitExprAs(s->expr.get(), v.ty), v.slot);
             }
+            break;
+        }
+        case Stmt::FieldAssign: {
+            const VarInfo& v = RequireVar(s->name, s->value.get());
+            if (v.ty != Ty::Struct)
+                TypeError(s->value.get(), "'" + s->name + "' is not a struct");
+            const Ty ft = FieldType(s->name, s->type_name, s->value.get());
+            const int idx = struct_fields_[v.type_name].at(s->type_name);
+            LLVMValueRef gep_idx[2] = {LLVMConstInt(i32_, 0, 0),
+                                       LLVMConstInt(i32_, idx, 0)};
+            LLVMValueRef ptr = LLVMBuildGEP(builder_, v.slot, gep_idx, 2, "field");
+            LLVMBuildStore(builder_, EmitExprAs(s->value.get(), ft), ptr);
             break;
         }
         case Stmt::IndexAssign: {
@@ -782,6 +844,15 @@ private:
         case Expr::Num: return LLVMConstInt(i64_, (unsigned long long)e->value, 0);
         case Expr::FloatLit: return LLVMConstReal(LlvmTy(Ty::F64), e->fval);
         case Expr::BoolLit: return LLVMConstInt(LlvmTy(Ty::Bool), e->bval ? 1 : 0, 0);
+        case Expr::Field: {
+            const Expr* base = e->lhs.get();
+            const VarInfo& v = RequireVar(base->name, base);
+            const int idx = struct_fields_[v.type_name].at(e->name);
+            LLVMValueRef gep_idx[2] = {LLVMConstInt(i32_, 0, 0),
+                                       LLVMConstInt(i32_, idx, 0)};
+            LLVMValueRef ptr = LLVMBuildGEP(builder_, v.slot, gep_idx, 2, "field");
+            return LLVMBuildLoad(builder_, ptr, "load");
+        }
         case Expr::Index: {
             const Expr* base = e->lhs.get();
             const VarInfo& v = RequireVar(base->name, base);
@@ -910,6 +981,9 @@ private:
     std::map<std::string, bool> fn_variadic_;
     std::map<std::string, std::vector<Ty>> fn_params_;
     std::map<std::string, Ty> fn_ret_;
+    std::map<std::string, LLVMTypeRef> struct_types_;
+    std::map<std::string, std::map<std::string, int>> struct_fields_;
+    std::map<std::string, Ty> field_types_;
     std::string cur_fn_name_;
     int str_count_ = 0;
     LLVMValueRef host_print_ = nullptr;   // REPL: 宿主导出的打印函数

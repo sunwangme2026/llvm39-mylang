@@ -20,6 +20,10 @@ public:
     std::vector<StmtPtr> ParseProgram() {
         std::vector<StmtPtr> out;
         while (Cur().kind != Tok::End) {
+            if (Cur().kind == Tok::KwStruct) {
+                structs_.push_back(ParseStruct());
+                continue;
+            }
             if (Cur().kind == Tok::KwExtern) {
                 ++at_;
                 FnDecl fn = ParseFn();
@@ -37,6 +41,27 @@ public:
     }
 
     const std::vector<FnDecl>& functions() const { return functions_; }
+    const std::vector<StructDecl>& structs() const { return structs_; }
+
+    StructDecl ParseStruct() {
+        Expect(Tok::KwStruct, "'struct'");
+        StructDecl sd;
+        sd.name = Expect(Tok::Ident, "a struct name").text;
+        Expect(Tok::LBrace, "'{'");
+        while (Cur().kind != Tok::RBrace) {
+            FieldDecl f;
+            f.name = Expect(Tok::Ident, "a field name").text;
+            Expect(Tok::Colon, "':'");
+            f.ty = ParseTypeName();
+            FieldDecl* unused = &f;
+            (void)unused;
+            sd.fields.push_back(f);
+            if (!Accept(Tok::Comma)) Accept(Tok::Semi);
+        }
+        Expect(Tok::RBrace, "'}'");
+        Accept(Tok::Semi);
+        return sd;
+    }
 
     FnDecl ParseFn() {
         Expect(Tok::KwFn, "'fn'");
@@ -131,8 +156,14 @@ private:
     }
 
     // 类型名：i64 / i32 / f64 / bool
-    Ty ParseTypeName() {
-        const Token& t = Expect(Tok::Ident, "a type name (i64, i32, f64, bool)");
+    // 结构体名也算类型：返回 Ty::Struct，并把名字写进 *name
+    Ty ParseTypeName(std::string* name = nullptr) {
+        const Token& t = Expect(Tok::Ident, "a type name");
+        if (name) name->clear();
+        if (FindStruct(t.text)) {
+            if (name) *name = t.text;
+            return Ty::Struct;
+        }
         if (t.text == "i64") return Ty::I64;
         if (t.text == "i32") return Ty::I32;
         if (t.text == "f64") return Ty::F64;
@@ -143,7 +174,7 @@ private:
 
     // 可选 `: T`
     Ty ParseOptionalType(bool* has, bool* is_array = nullptr, Ty* elem = nullptr,
-                         long long* len = nullptr) {
+                         long long* len = nullptr, std::string* type_name = nullptr) {
         if (is_array) *is_array = false;
         if (Accept(Tok::Colon)) {
             *has = true;
@@ -158,7 +189,7 @@ private:
                 if (len) *len = n;
                 return Ty::Arr;
             }
-            return ParseTypeName();
+            return ParseTypeName(type_name);
         }
         *has = false;
         return Ty::I64;
@@ -169,9 +200,10 @@ private:
         auto s = std::make_unique<Stmt>();
         s->kind = Stmt::Let;
         s->name = Expect(Tok::Ident, "a variable name").text;
-        s->decl = ParseOptionalType(&s->annotated, &s->is_array, &s->elem, &s->len);
-        if (s->is_array && Accept(Tok::Semi)) {
-            s->expr = nullptr;   // `let a: [N]T;` 全零
+        s->decl = ParseOptionalType(&s->annotated, &s->is_array, &s->elem, &s->len,
+                                    &s->type_name);
+        if ((s->is_array || s->decl == Ty::Struct) && Accept(Tok::Semi)) {
+            s->expr = nullptr;   // `let a: [N]T;` / `let p: Point;` 全零
             return s;
         }
         Expect(Tok::Assign, "'='");
@@ -283,6 +315,25 @@ private:
     }
 
     StmtPtr ParseAssignOrExpr() {
+        // p.x = 表达式
+        if (Cur().kind == Tok::Ident && PeekAt(1).kind == Tok::Dot) {
+            const size_t save = at_;
+            const std::string base = toks_[at_++].text;
+            ++at_;                       // '.'
+            const std::string field = toks_[at_].text;
+            if (Cur().kind == Tok::Ident && PeekAt(1).kind == Tok::Assign) {
+                ++at_;                   // 字段名
+                ++at_;                   // '='
+                auto s = std::make_unique<Stmt>();
+                s->kind = Stmt::FieldAssign;
+                s->name = base;
+                s->type_name = field;
+                s->value = ParseExpr();
+                Semi();
+                return s;
+            }
+            at_ = save;
+        }
         // a[i] = 表达式
         if (Cur().kind == Tok::Ident && PeekAt(1).kind == Tok::LBracket) {
             // 先试着当「下标赋值」解析；不是就退回普通表达式
@@ -442,7 +493,17 @@ private:
                 Expect(Tok::RBracket, "']'");
                 e = std::move(idx);
             }
-            if (e->kind == Expr::Index) return e;   // 已经是下标表达式
+            while (Cur().kind == Tok::Dot) {          // 字段访问 p.x
+                const Token dot = toks_[at_++];
+                auto fld = std::make_unique<Expr>();
+                fld->kind = Expr::Field;
+                fld->line = dot.line;
+                fld->col = dot.col;
+                fld->name = Expect(Tok::Ident, "a field name").text;
+                fld->lhs = std::move(e);
+                e = std::move(fld);
+            }
+            if (e->kind == Expr::Index || e->kind == Expr::Field) return e;
             if (Accept(Tok::LParen)) {          // 函数调用
                 e->kind = Expr::Call;
                 if (Cur().kind != Tok::RParen) {
@@ -470,4 +531,11 @@ private:
     bool lenient_ = false;
     bool in_for_header_ = false;
     std::vector<FnDecl> functions_;
+    std::vector<StructDecl> structs_;
+
+    const StructDecl* FindStruct(const std::string& name) const {
+        for (const StructDecl& s : structs_)
+            if (s.name == name) return &s;
+        return nullptr;
+    }
 };

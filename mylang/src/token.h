@@ -21,6 +21,7 @@ enum class Tok {
     KwTrue,
     KwFalse,
     KwExtern,
+    KwStruct,
     KwFor,
     KwBreak,
     KwContinue,

@@ -1,0 +1,41 @@
+// struct.my —— 结构体：声明、字段读写
+// 期望输出：
+//   1
+//   2
+//   39
+//   3.5
+
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+struct Segment {
+    a: i64,
+    b: i64,
+    weight: f64,
+}
+
+let p: Point;
+p.x = 1;
+p.y = 2;
+print(p.x);
+print(p.y);
+
+// 用结构体算点积
+struct Vec2 {
+    x: i64,
+    y: i64,
+}
+
+let u: Vec2;
+u.x = 3;
+u.y = 4;
+let v: Vec2;
+v.x = 5;
+v.y = 6;
+print(u.x * v.x + u.y * v.y);
+
+let s: Segment;
+s.weight = 3.5;
+print(s.weight);

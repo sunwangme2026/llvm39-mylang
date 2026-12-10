@@ -21,13 +21,18 @@ Prebuilt bundle: [`dist/llvm39-toolchain.zip`](dist/llvm39-toolchain.zip) (7.3 M
 ## mylang
 
 ```powershell
-mylang.exe build   examples\hello.my -o hello.exe     # AOT: source -> exe (6 KB)
+mylang.exe build   examples\hello.my -o hello.exe     # AOT: source -> exe (4 KB)
 mylang.exe run     examples\fib.my                    # JIT, nothing written to disk
 mylang.exe emit-ir examples\fib.my                    # dump the generated LLVM IR
 mylang.exe repl                                       # interactive JIT, state persists
 ```
 
 ```
+struct Point {
+    x: i64,
+    y: i64,
+}
+
 fn fib(n) {
     if (n < 2) {
         return n;
@@ -35,7 +40,18 @@ fn fib(n) {
     return fib(n - 1) + fib(n - 2);
 }
 
-print(fib(35));
+let p: Point;
+p.x = 3;
+p.y = 4;
+
+let a: [10]i64;
+for (let i = 0; i < 10; i = i + 1) {
+    a[i] = i * i;
+}
+
+print(fib(35));      // 9227465
+print(p.x + p.y);    // 7
+print(a[3]);         // 9
 ```
 
 Language: `let` / `print` / `if` / `else` / `while` / `fn` / `return`, four types
@@ -66,9 +82,21 @@ print(a[3]);                    // 9
 ```
 $ mylang build oob.my -o oob.exe && oob.exe
 mylang: runtime error: index 4 out of bounds [0, 4)
+`
+
+Structs are named, field-typed records; fields must be scalars for now, and a struct cannot
+yet be passed to a function or returned from one:
+
+`
+struct Point { x: i64, y: i64 }
+
+let p: Point;      // zero-initialised
+p.x = 3;
+p.y = 4;
+print(p.x * p.y);  // 12
 ```
 
-Still missing: structs, general pointers (`&x` / `*p`), array parameters/returns, a standard
+Still missing: general pointers (`&x` / `*p`), array parameters/returns, a standard
 library, and a module system. Default optimization is `-O1`; `-O0`..`-O3` selectable.
 
 `test.bat` (a thin wrapper over `test.ps1`) compiles every example, runs it, and diffs the

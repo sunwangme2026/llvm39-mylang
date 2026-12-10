@@ -106,6 +106,7 @@ int main(int argc, char** argv) {
     // AOT / emit-ir 必须用 printf：生成出来的 exe 里没有宿主函数。
     const bool jit_mode = (cmd == "run");
     Codegen cg(input, /*repl=*/false, nullptr, nullptr, /*host_print=*/jit_mode);
+    cg.DeclareStructs(parser.structs());
     cg.DeclareFunctions(parser.functions());
     for (const FnDecl& fn : parser.functions())
         if (!fn.is_extern) cg.EmitFunction(fn);

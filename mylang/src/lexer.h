@@ -137,6 +137,7 @@ private:
         else if (t.text == "true") t.kind = Tok::KwTrue;
         else if (t.text == "false") t.kind = Tok::KwFalse;
         else if (t.text == "extern") t.kind = Tok::KwExtern;
+        else if (t.text == "struct") t.kind = Tok::KwStruct;
         else if (t.text == "for") t.kind = Tok::KwFor;
         else if (t.text == "break") t.kind = Tok::KwBreak;
         else if (t.text == "continue") t.kind = Tok::KwContinue;

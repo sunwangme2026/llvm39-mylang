@@ -1,0 +1,30 @@
+// convert.my —— 类型转换
+// 期望输出：
+//   8             （to_i64(i32) + 1）
+//   3             （to_i64(3.9) 向零取整）
+//   705032704     （to_i32(5000000000) 截断到低 32 位）
+//   1.5           （to_f64(3) / 2.0）
+//   123!
+//   2.5
+//   true
+//   false
+
+let a: i32 = 7;
+let big: i64 = to_i64(a) + 1;
+print(big);
+
+let f: f64 = 3.9;
+print(to_i64(f));
+
+let wide: i64 = 5000000000;
+print(to_i32(wide));
+
+print(to_f64(3) / 2.0);
+
+print(to_str(123) + "!");
+
+print(to_str(2.5));
+
+print(to_str(true));
+
+print(to_bool(0));

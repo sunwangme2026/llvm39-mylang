@@ -100,8 +100,8 @@ ML_API const char* mylang_read_line(void) {
 }
 
 // 十进制解析；失败直接报运行时错误
-ML_API long long mylang_to_int64(const char* s) {
-    if (!s) mylang_panic("to_int64: null string");
+ML_API long long mylang_to_i64(const char* s) {
+    if (!s) mylang_panic("to_i64: null string");
     long long v = 0;
     int sign = 1;
     int digits = 0;
@@ -116,9 +116,36 @@ ML_API long long mylang_to_int64(const char* s) {
         ++digits;
     }
     while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') ++s;
-    if (digits == 0 || *s != '\0') mylang_panic("to_int64: not an integer");
+    if (digits == 0 || *s != '\0') mylang_panic("to_i64: not an integer");
     return sign * v;
 }
+
+// ---------------------------------------------------------------- 数字 -> 字符串
+// 结果都放在 arena 里（字符串统一由运行时管理）
+static const char* arena_copy(const char* src, size_t n) {
+    char* out = (char*)arena_alloc(n + 1);
+    for (size_t i = 0; i < n; ++i) out[i] = src[i];
+    out[n] = '\0';
+    return out;
+}
+
+ML_API const char* mylang_to_str_i64(long long v) {
+    char tmp[32];
+    int n = snprintf(tmp, sizeof(tmp), "%lld", v);
+    if (n < 0) n = 0;
+    if (n > (int)sizeof(tmp) - 1) n = (int)sizeof(tmp) - 1;
+    return arena_copy(tmp, (size_t)n);
+}
+
+ML_API const char* mylang_to_str_f64(double v) {
+    char tmp[64];
+    int n = snprintf(tmp, sizeof(tmp), "%g", v);
+    if (n < 0) n = 0;
+    if (n > (int)sizeof(tmp) - 1) n = (int)sizeof(tmp) - 1;
+    return arena_copy(tmp, (size_t)n);
+}
+
+ML_API const char* mylang_to_str_bool(int v) { return v ? "true" : "false"; }
 
 // ---------------------------------------------------------------- 运行时错误
 ML_API void mylang_panic(const char* msg) {

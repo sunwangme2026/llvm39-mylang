@@ -8,7 +8,7 @@ set LIBDIR=D:\ll39\bin\libs
 if not exist "%LIBDIR%" mkdir "%LIBDIR%"
 
 cd /d %~dp0
-cl /nologo /c /O2 /MD /W3 /utf-8 rt.c /Fo:rt.obj || exit /b 1
+cl /nologo /c /O2 /MD /W3 /utf-8 /GS- rt.c /Fo:rt.obj || exit /b 1
 lib /nologo /out:mylangrt.lib rt.obj || exit /b 1
 copy /y mylangrt.lib "%LIBDIR%" >nul
 del /q rt.obj

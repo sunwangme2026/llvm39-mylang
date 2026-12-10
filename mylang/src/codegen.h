@@ -51,19 +51,29 @@ public:
 
         // 字符串：len / eq / concat
         LLVMTypeRef one_ptr[1] = {i8ptr_};
+        LLVMTypeRef one_i64[1] = {i64_};
+        LLVMTypeRef one_i32[1] = {i32_};
+        LLVMTypeRef one_dbl[1] = {LLVMDoubleTypeInContext(ctx_)};
         LLVMTypeRef two_ptr[2] = {i8ptr_, i8ptr_};
         str_len_ = LLVMAddFunction(
             mod_, "mylang_str_len", LLVMFunctionType(i64_, one_ptr, 1, 0));
         str_eq_ = LLVMAddFunction(
             mod_, "mylang_str_eq", LLVMFunctionType(i32_, two_ptr, 2, 0));
+        to_str_i64_ = LLVMAddFunction(
+            mod_, "mylang_to_str_i64", LLVMFunctionType(i8ptr_, one_i64, 1, 0));
+        to_str_f64_ = LLVMAddFunction(
+            mod_, "mylang_to_str_f64", LLVMFunctionType(i8ptr_, one_dbl, 1, 0));
+        to_str_bool_ = LLVMAddFunction(
+            mod_, "mylang_to_str_bool", LLVMFunctionType(i8ptr_, one_i32, 1, 0));
+
         str_concat_ = LLVMAddFunction(
             mod_, "mylang_str_concat", LLVMFunctionType(i8ptr_, two_ptr, 2, 0));
 
-        // 输入：const char* mylang_read_line() / long long mylang_to_int64(const char*)
+        // 输入：const char* mylang_read_line() / long long mylang_to_i64(const char*)
         read_line_ = LLVMAddFunction(
             mod_, "mylang_read_line", LLVMFunctionType(i8ptr_, nullptr, 0, 0));
-        to_int64_ = LLVMAddFunction(
-            mod_, "mylang_to_int64", LLVMFunctionType(i64_, one_ptr, 1, 0));
+        to_i64_ = LLVMAddFunction(
+            mod_, "mylang_to_i64", LLVMFunctionType(i64_, one_ptr, 1, 0));
 
 
         // 内存：i8* mylang_alloc(i64) / void mylang_free(i8*)
@@ -557,7 +567,11 @@ private:
             return RequireVar(e->name, e).ty;
         case Expr::Call: {
             if (e->name == "input") return Ty::Str;
-            if (e->name == "to_int64") return Ty::I64;
+            if (e->name == "to_i64" || e->name == "to_i32")
+                return e->name == "to_i64" ? Ty::I64 : Ty::I32;
+            if (e->name == "to_f64") return Ty::F64;
+            if (e->name == "to_bool") return Ty::Bool;
+            if (e->name == "to_str") return Ty::Str;
             if (e->name == "len") return Ty::I64;
             if (e->name == "free") return Ty::I64;   // 语句里丢弃返回值
             if (e->name == "alloc") return Ty::Ptr;  // 真正的类型由上下文给出
@@ -793,6 +807,25 @@ private:
         LLVMValueRef idx = EmitCheckedIndex(index, arr.len);
         LLVMValueRef gep_idx[2] = {LLVMConstInt(i32_, 0, 0), idx};
         return LLVMBuildGEP(builder_, arr.slot, gep_idx, 2, "elem");
+    }
+
+    // f64 -> 整数：饱和（超范围钳到极值，NaN 变 0），避免 fptosi 的未定义行为
+    LLVMValueRef F64ToIntSat(LLVMValueRef v, bool to_i64) {
+        LLVMTypeRef dbl = LlvmTy(Ty::F64);
+        LLVMValueRef lo = LLVMConstReal(
+            dbl, to_i64 ? -9223372036854775808.0 : -2147483648.0);
+        LLVMValueRef hi = LLVMConstReal(
+            dbl, to_i64 ? 9223372036854775807.0 : 2147483647.0);
+        LLVMValueRef below = LLVMBuildFCmp(builder_, LLVMRealOLT, v, lo, "lo");
+        LLVMValueRef above = LLVMBuildFCmp(builder_, LLVMRealOGT, v, hi, "hi");
+        LLVMValueRef ord = LLVMBuildFCmp(builder_, LLVMRealORD, v, v, "ord");
+        LLVMValueRef clamped = LLVMBuildSelect(builder_, below, lo,
+                                               LLVMBuildSelect(builder_, above, hi, v, ""),
+                                               "clamp");
+        LLVMValueRef as_int = LLVMBuildFPToSI(builder_, clamped, LlvmTy(to_i64 ? Ty::I64 : Ty::I32),
+                                              "fptosi");
+        return LLVMBuildSelect(builder_, ord, as_int,
+                               LLVMConstInt(LlvmTy(to_i64 ? Ty::I64 : Ty::I32), 0, 0), "sat");
     }
 
     // 结构体字面量 -> 临时对象的指针
@@ -1235,12 +1268,68 @@ private:
                 if (!e->args.empty()) TypeError(e, "input takes no arguments");
                 return LLVMBuildCall(builder_, read_line_, nullptr, 0, "line");
             }
-            if (e->name == "to_int64") {
-                if (e->args.size() != 1) TypeError(e, "to_int64 expects one argument");
+            if (e->name == "to_i64" || e->name == "to_i32" ||
+                e->name == "to_f64" || e->name == "to_bool" ||
+                e->name == "to_str") {
+                if (e->args.size() != 1)
+                    TypeError(e, e->name + " expects one argument");
+                const Expr* a = e->args[0].get();
+                const Ty from = TypeOf(a);
+                const bool want_i64 = (e->name == "to_i64");
+
+                if (e->name == "to_str") {
+                    if (from == Ty::Str) return EmitExpr(a);
+                    LLVMValueRef v = EmitExpr(a);
+                    if (from == Ty::F64)
+                        return LLVMBuildCall(builder_, to_str_f64_, &v, 1, "s");
+                    if (from == Ty::Bool) {
+                        LLVMValueRef b = LLVMBuildZExt(builder_, v, i32_, "");
+                        return LLVMBuildCall(builder_, to_str_bool_, &b, 1, "s");
+                    }
+                    if (from == Ty::I32) v = LLVMBuildSExt(builder_, v, i64_, "");
+                    return LLVMBuildCall(builder_, to_str_i64_, &v, 1, "s");
+                }
+
+                if (e->name == "to_i64" || e->name == "to_i32") {
+                    const Ty dst = want_i64 ? Ty::I64 : Ty::I32;
+                    if (from == Ty::Str) {
+                        if (!want_i64) TypeError(a, "to_i32 does not accept strings");
+                        LLVMValueRef s = EmitExpr(a);
+                        return LLVMBuildCall(builder_, to_i64_, &s, 1, "n");
+                    }
+                    if (from == Ty::F64) return F64ToIntSat(EmitExpr(a), want_i64);
+                    if (from == Ty::Bool)
+                        return LLVMBuildZExt(builder_, EmitExpr(a), LlvmTy(dst), "");
+                    LLVMValueRef v = EmitExpr(a);
+                    if (from == dst) return v;
+                    if (dst == Ty::I64) return LLVMBuildSExt(builder_, v, i64_, "");
+                    return LLVMBuildTrunc(builder_, v, LlvmTy(Ty::I32), "");
+                }
+
+                if (e->name == "to_f64") {
+                    if (from == Ty::F64) return EmitExpr(a);
+                    LLVMValueRef v = EmitExpr(a);
+                    if (from == Ty::Bool) v = LLVMBuildZExt(builder_, v, i32_, "");
+                    if (LLVMTypeOf(v) != LlvmTy(Ty::F64))
+                        return LLVMBuildSIToFP(builder_, v, LlvmTy(Ty::F64), "f");
+                    return v;
+                }
+
+                // to_bool
+                if (from == Ty::Bool) return EmitExpr(a);
+                LLVMValueRef v = EmitExpr(a);
+                if (from == Ty::F64)
+                    return LLVMBuildFCmp(builder_, LLVMRealONE, v,
+                                         LLVMConstReal(LlvmTy(Ty::F64), 0.0), "b");
+                return LLVMBuildICmp(builder_, LLVMIntNE, v,
+                                     LLVMConstInt(LLVMTypeOf(v), 0, 0), "b");
+            }
+            if (e->name == "to_i64") {
+                if (e->args.size() != 1) TypeError(e, "to_i64 expects one argument");
                 if (TypeOf(e->args[0].get()) != Ty::Str)
-                    TypeError(e->args[0].get(), "to_int64 expects a string");
+                    TypeError(e->args[0].get(), "to_i64 expects a string");
                 LLVMValueRef s = EmitExpr(e->args[0].get());
-                return LLVMBuildCall(builder_, to_int64_, &s, 1, "n");
+                return LLVMBuildCall(builder_, to_i64_, &s, 1, "n");
             }
             if (e->name == "len") {
                 if (e->args.size() != 1) TypeError(e, "len expects one argument");
@@ -1393,7 +1482,10 @@ private:
     LLVMValueRef null_fail_ = nullptr;
     LLVMValueRef alloc_ = nullptr;
     LLVMValueRef read_line_ = nullptr;
-    LLVMValueRef to_int64_ = nullptr;
+    LLVMValueRef to_i64_ = nullptr;
+    LLVMValueRef to_str_i64_ = nullptr;
+    LLVMValueRef to_str_f64_ = nullptr;
+    LLVMValueRef to_str_bool_ = nullptr;
     LLVMValueRef str_len_ = nullptr;
     LLVMValueRef str_eq_ = nullptr;
     LLVMValueRef str_concat_ = nullptr;

@@ -42,7 +42,24 @@ Language: `let` / `print` / `if` / `else` / `while` / `fn` / `return`, four type
 (`i64`, `i32`, `f64`, `bool`), `+ - * / %`, `< <= > >= == !=`, unary `-`, `//` comments.
 Type annotations: `let x: i32 = 5;` and `fn half(x: f64) -> f64`. Integer literals adapt to
 the expected type (constant folding), but there are no implicit conversions between named
-types — `i32 + f64` is an error. No arrays, strings, structs or pointers yet.
+types — `i32 + f64` is an error.
+
+Strings and C interop:
+
+```
+extern fn printf(fmt: str, ...) -> i32;      // varargs, resolved by the linker
+printf("hello from %s\n", "mylang");
+```
+
+`str` is an `i8*`; `extern fn` declares a function without a body, so anything in the CRT
+(`printf`, `puts`, `malloc`, ...) can be called directly. Control flow: `if`/`else`, `while`,
+`for (init; cond; step)`, `break`, `continue`.
+
+Still missing: arrays, structs, general pointers (`&x` / `*p`), a standard library, and a
+module system. Default optimization is `-O1`; `-O0`..`-O3` selectable.
+
+`test.bat` (a thin wrapper over `test.ps1`) compiles every example, runs it, and diffs the
+output against `examples\*.expected`.
 
 ### fib(35) on an i5-13500H
 

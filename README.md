@@ -54,6 +54,18 @@ print(p.x + p.y);    // 7
 print(a[3]);         // 9
 ```
 
+A program is either a script (top-level statements) or has a `fn main() -> i64`; the return
+value becomes the process exit code, and top-level statements run first as initialisation:
+
+```
+fn main() -> i64 {
+    print(6 * 7);
+    return 3;          // exit code 3
+}
+
+print(100);            // runs before main
+```
+
 Language: `let` / `print` / `if` / `else` / `while` / `fn` / `return`, four types
 (`i64`, `i32`, `f64`, `bool`), `+ - * / %`, `< <= > >= == !=`, unary `-`, `//` comments.
 Type annotations: `let x: i32 = 5;` and `fn half(x: f64) -> f64`. Integer literals adapt to

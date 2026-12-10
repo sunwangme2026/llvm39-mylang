@@ -13,7 +13,8 @@ LLVM39ALL.dll 17.6 MB  LLVM 3.9.1 (X86 backend only) + lld COFF, 814 exported sy
 libs\        1.06 MB   ucrt.lib, legacy_stdio_*.lib, kernel32.lib, chkstk.obj
 ```
 
-Prebuilt bundle: see the **Releases** page (`llvm39-toolchain.zip`).
+Prebuilt bundle: [`dist/llvm39-toolchain.zip`](dist/llvm39-toolchain.zip) (7.3 MB zipped,
+18.7 MB unpacked). Unzip it anywhere and run `mylang.exe` — no Visual Studio, no Windows SDK.
 
 ---
 

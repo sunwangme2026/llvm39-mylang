@@ -96,7 +96,15 @@ documented in [`docs/BUILD.md`](docs/BUILD.md).
 ## Layout
 
 ```
-mylang/    the language: lexer, recursive-descent parser, AST, IR generation, driver
+mylang/    the language, split into focused files:
+           src/token.h    Tok + Token                    (~45 lines)
+           src/lexer.h    text -> tokens                 (~150)
+           src/ast.h      Expr / Stmt / FnDecl            (~35)
+           src/parser.h   recursive-descent parser       (~300)
+           src/codegen.h  AST -> LLVM IR -> .obj         (~425)
+           src/linker.h   in-process lld linking         (~70)
+           src/repl.cpp   interactive JIT                (~75)
+           src/main.cpp   CLI + the exported print hook  (~170)
 ir2exe/    .ll -> exe front end (uses the same back end)
 lldc/      lld_c_api.cpp - the C entry point compiled into the DLL
 scripts/   patches + build steps for LLVM 3.9.1 and lld (Windows x64)

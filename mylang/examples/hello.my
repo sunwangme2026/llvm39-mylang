@@ -1,0 +1,19 @@
+// hello.my —— 最小的 mylang 程序
+// 用：mylang build hello.my -o hello.exe
+
+let a = 1 + 2 * 3;
+print(a);              // 7
+
+let n = 5;
+let fact = 1;
+while (n > 1) {
+    fact = fact * n;
+    n = n - 1;
+}
+print(fact);           // 120
+
+if (fact > 100) {
+    print(1);
+} else {
+    print(0);
+}

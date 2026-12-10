@@ -1,0 +1,99 @@
+# llvm39-mylang
+
+A **17.6 MB, self-contained LLVM 3.9.1 toolchain** for Windows x64 — code generator *and*
+linker in a single DLL — plus **mylang**, a small AOT language whose compiler is built on it.
+
+No clang, no Visual Studio, no Windows SDK required at run time: the whole thing is one DLL
+plus two small executables and a handful of import libraries.
+
+```
+mylang.exe   70 KB    small language compiler (build / run / emit-ir / repl)
+ir2exe.exe   70 KB    LLVM IR text (.ll) -> .exe
+LLVM39ALL.dll 17.6 MB  LLVM 3.9.1 (X86 backend only) + lld COFF, 814 exported symbols
+libs\        1.06 MB   ucrt.lib, legacy_stdio_*.lib, kernel32.lib, chkstk.obj
+```
+
+Prebuilt bundle: see the **Releases** page (`llvm39-toolchain.zip`).
+
+---
+
+## mylang
+
+```powershell
+mylang.exe build   examples\hello.my -o hello.exe     # AOT: source -> exe (6 KB)
+mylang.exe run     examples\fib.my                    # JIT, nothing written to disk
+mylang.exe emit-ir examples\fib.my                    # dump the generated LLVM IR
+mylang.exe repl                                       # interactive JIT, state persists
+```
+
+```
+fn fib(n) {
+    if (n < 2) {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+print(fib(35));
+```
+
+Language: `let` / `print` / `if` / `else` / `while` / `fn` / `return`, one type (int64),
+`+ - * / %`, `< <= > >= == !=`, unary `-`, `//` comments. No arrays or strings yet.
+
+### fib(35) on an i5-13500H
+
+| implementation | execution time | per recursive call |
+|---|---|---|
+| C `/O2` (MSVC) | ~28 ms | ~0.95 ns |
+| mylang AOT (`hello.exe`-style exe, 6 KB) | ~36 ms | ~1.2 ns |
+| mylang JIT (`mylang run`) | ~45 ms | ~1.5 ns |
+| CPython 3.14 | ~857 ms | ~28.8 ns |
+
+mylang runs **no optimization passes** (it goes straight from IR to codegen), so it lands
+next to MSVC `/Od`; the JIT is slightly slower than AOT because MCJIT routes intra-module
+calls through stubs.
+
+## ir2exe
+
+```powershell
+ir2exe.exe hello.ll -o hello.exe                  # console app, links UCRT import libs
+ir2exe.exe tiny.ll -o tiny.exe --no-crt --entry maincc   # 2,560-byte exe with no imports
+```
+
+Emits the object file with LLVM and links it in-process through `lld_coff_link_main`,
+a C entry point compiled into the same DLL:
+
+```c
+int lld_coff_link_main(int argc, const char** argv);   /* the lld COFF driver as a function */
+```
+
+## Why LLVM 3.9.1
+
+| build | size |
+|---|---|
+| LLVM 21.1.0 dylib (X86 only, C API) | 43.2 MB |
+| LLVM 3.9.1 + lld, one DLL (this project) | **17.6 MB** |
+| LLVM 9 / 10 with MSVC 2022 | does not build (`is_trivially_copyable` static_assert) |
+
+LLVM 3.9.1 needs five small patches to compile with MSVC 2022 (two `const` comparators, two
+missing `<string>` includes, one `_MSC_VER` check) and lld needs its ELF/MachO backends
+removed to shrink from 17.5 MB to 15.5 MB — after which it is compiled *into* the LLVM DLL
+behind one exported C function. All of that is scripted in [`scripts/`](scripts) and
+documented in [`docs/BUILD.md`](docs/BUILD.md).
+
+## Layout
+
+```
+mylang/    the language: lexer, recursive-descent parser, AST, IR generation, driver
+ir2exe/    .ll -> exe front end (uses the same back end)
+lldc/      lld_c_api.cpp - the C entry point compiled into the DLL
+scripts/   patches + build steps for LLVM 3.9.1 and lld (Windows x64)
+docs/      how the toolchain was built and how the sizes were measured
+```
+
+## License
+
+Our code (`mylang/`, `ir2exe/`, `lldc/`, `scripts/`) is MIT — see [LICENSE](LICENSE).
+LLVM and lld are Apache-2.0 with LLVM exceptions; they are **not** vendored here, only
+downloaded and patched by the scripts, and the prebuilt DLL in Releases is derived from them
+under the same license.

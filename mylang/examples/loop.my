@@ -1,0 +1,40 @@
+// loop.my —— 循环与条件
+// 期望输出：5050 / 35 / 3
+
+// 1) 1..100 求和
+let i = 1;
+let sum = 0;
+while (i <= 100) {
+    sum = sum + i;
+    i = i + 1;
+}
+print(sum);
+
+// 2) 嵌套 while：三角数
+let row = 1;
+let total = 0;
+while (row <= 5) {
+    let col = 1;
+    while (col <= row) {
+        total = total + col;
+        col = col + 1;
+    }
+    row = row + 1;
+}
+print(total);
+
+// 3) if / else 链：判断一个数能被几整除
+let n = 30;
+if (n % 15 == 0) {
+    print(3);
+} else {
+    if (n % 5 == 0) {
+        print(5);
+    } else {
+        if (n % 3 == 0) {
+            print(30);
+        } else {
+            print(1);
+        }
+    }
+}

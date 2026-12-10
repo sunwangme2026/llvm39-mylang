@@ -1,0 +1,18 @@
+# build outputs
+*.obj
+*.exe
+*.exp
+*.lib
+*.pdb
+*.dll
+out/
+build/
+*.manifest
+
+# editor / os
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+desktop.ini

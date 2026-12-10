@@ -1,0 +1,11 @@
+// fib.my —— 递归斐波那契，用来量 JIT / AOT 的速度
+// 期望输出：9227465（fib(35)）
+
+fn fib(n) {
+    if (n < 2) {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+print(fib(35));

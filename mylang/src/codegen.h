@@ -98,6 +98,10 @@ public:
         // 用户自己写了 fn main 吗（此时 fn_params_/fn_ret_ 里还是它的签名）
         const bool has_user_main = fn_values_.count("main") > 0;
         Ty user_main_ret = Ty::I64;
+        if (has_user_main && !prog.empty())
+            g_diag.Fail(1, 1,
+                        "'fn main' cannot be combined with top-level statements; "
+                        "move them inside main (or drop main to keep a script)");
         if (has_user_main) {
             if (!fn_params_["main"].empty())
                 g_diag.Fail(1, 1, "'main' must not take parameters");

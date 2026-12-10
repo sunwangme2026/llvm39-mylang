@@ -407,7 +407,6 @@ private:
         Ty elem = Ty::I64;      // ty == Ty::Arr 时的元素类型
         long long len = 0;      // ty == Ty::Arr 时的长度
         std::string type_name;  // ty == Ty::Struct 时的结构体名
-        bool literal_str = false;  // str 变量当前是否直接指向字面量（.rdata）
     };
 
     // 变量表：作用域栈。REPL 模式走宿主槽位，不用这个。
@@ -429,29 +428,6 @@ private:
         }
         return nullptr;
     }
-    // 写回"这个 str 变量是不是字面量"
-    void SetLiteralStr(const std::string& name, bool is_literal) {
-        for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
-            auto found = it->find(name);
-            if (found != it->end()) {
-                found->second.literal_str = is_literal;
-                return;
-            }
-        }
-    }
-
-    // 这个字符串表达式是否指向只读的字面量（字面量本身，或当前装着字面量的变量）。
-    // 注意：标记跟随当前值，不做控制流分析——分支里赋过字面量而静态路径看不到的情况
-    // 不会报错，那种情况下用户自己承担风险。
-    bool HoldsStringLiteral(const Expr* e) {
-        if (e->kind == Expr::StringLit) return true;
-        if (e->kind == Expr::Var) {
-            const VarInfo& v = RequireVar(e->name, e);
-            return v.ty == Ty::Str && v.literal_str;
-        }
-        return false;   // 拼接结果是新分配的堆内存
-    }
-
     const VarInfo& RequireVar(const std::string& name, const Expr* at) {
         if (const VarInfo* v = FindVar(name)) return *v;
         g_diag.Fail(at ? at->line : 1, at ? at->col : 1,
@@ -936,8 +912,6 @@ private:
                 LLVMValueRef slot = LLVMBuildAlloca(builder_, LlvmTy(ty), s->name.c_str());
                 LLVMBuildStore(builder_, val, slot);
                 BindVar(s->name, slot, ty);
-                if (ty == Ty::Str)
-                    SetLiteralStr(s->name, HoldsStringLiteral(s->expr.get()));
             }
             break;
         }
@@ -953,8 +927,6 @@ private:
                                    v.slot);
                 } else {
                     LLVMBuildStore(builder_, EmitExprAs(s->expr.get(), v.ty), v.slot);
-                    if (v.ty == Ty::Str)
-                        SetLiteralStr(s->name, HoldsStringLiteral(s->expr.get()));
                 }
             }
             break;
@@ -1260,17 +1232,9 @@ private:
             if (e->name == "free") {
                 if (e->args.size() != 1) TypeError(e, "free expects one argument");
                 const Expr* arg = e->args[0].get();
-                if (arg->kind == Expr::StringLit)
-                    TypeError(arg, "cannot free a string literal (it lives in read-only "
-                                   "data); only alloc()/'+' results may be freed");
-                if (arg->kind == Expr::Var) {
-                    const VarInfo& v = RequireVar(arg->name, arg);
-                    if (v.ty == Ty::Str && v.literal_str)
-                        TypeError(arg, "'" + arg->name +
-                                           "' may point at a string literal (it was "
-                                           "assigned one, or copied from one); only "
-                                           "alloc()/'+' results may be freed");
-                }
+                if (TypeOf(arg) == Ty::Str)
+                    TypeError(arg, "strings are managed by the runtime (arena); "
+                                   "free() only accepts alloc() pointers");
                 LLVMValueRef p = EmitExpr(e->args[0].get());
                 if (LLVMGetTypeKind(LLVMTypeOf(p)) != LLVMPointerTypeKind)
                     TypeError(e->args[0].get(), "free needs a pointer");

@@ -105,6 +105,46 @@ ML_API void* mylang_realloc(void* p, long long bytes) {
     return q;
 }
 
+// ---------------------------------------------------------------- 字符串 arena
+// 所有字符串分配都从 arena 里切（bump allocator）：不单独释放，进程结束时由系统回收。
+// 这样语言里就不需要（也不允许）对 str 调 free。
+#define ARENA_CHUNK_BYTES (64 * 1024)
+
+typedef struct ArenaChunk {
+    struct ArenaChunk* next;
+    size_t used;
+    size_t cap;
+} ArenaChunk;
+
+static ArenaChunk* g_arena = 0;
+
+static void* arena_alloc(size_t bytes) {
+    const size_t need = (bytes + 15u) & ~(size_t)15u;
+    if (!g_arena || g_arena->used + need > g_arena->cap) {
+        size_t cap = ARENA_CHUNK_BYTES;
+        if (need > cap) cap = need;
+        ArenaChunk* c = (ArenaChunk*)malloc(cap + sizeof(ArenaChunk));
+        if (!c) {
+            fprintf(stderr, "mylang: runtime error: out of memory (strings)\n");
+            exit(1);
+        }
+        c->next = g_arena;
+        c->used = 0;
+        c->cap = cap;
+        g_arena = c;
+    }
+    char* p = (char*)(g_arena + 1) + g_arena->used;
+    g_arena->used += need;
+    return p;
+}
+
+// 供诊断/测试：当前从 arena 切出去的总字节数
+ML_API long long mylang_arena_used(void) {
+    long long total = 0;
+    for (ArenaChunk* c = g_arena; c; c = c->next) total += (long long)c->used;
+    return total;
+}
+
 // ---------------------------------------------------------------- 字符串
 ML_API long long mylang_str_len(const char* s) {
     if (!s) return 0;
@@ -126,7 +166,7 @@ ML_API int mylang_str_eq(const char* a, const char* b) {
 ML_API const char* mylang_str_concat(const char* a, const char* b) {
     const long long la = mylang_str_len(a);
     const long long lb = mylang_str_len(b);
-    char* out = (char*)mylang_alloc(la + lb + 1);
+    char* out = (char*)arena_alloc((size_t)(la + lb + 1));
     long long i = 0;
     for (long long k = 0; k < la; ++k) out[i++] = a[k];
     for (long long k = 0; k < lb; ++k) out[i++] = b[k];

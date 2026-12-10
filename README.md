@@ -179,6 +179,24 @@ for (let i = 0; i < 3; i = i + 1) {
 Still missing: general pointers (`&x` / `*p`), array parameters/returns, a standard
 library, and a module system. Default optimization is `-O1`; `-O0`..`-O3` selectable.
 
+### String memory
+
+Strings are **arena-allocated and never freed by the program**: concatenation takes its bytes
+from a bump allocator (`rt.c`, 64 KB chunks, 16-byte aligned), and everything is released by
+the OS when the process exits. `str` stays a plain `i8*`, so `printf("%s", s)` and `extern fn`
+interop need no conversion, and there is no `free(str)` — the compiler rejects it:
+
+```
+free("abc");                 // error: strings are managed by the runtime (arena)
+let s: str = "a" + "b";
+free(s);                     // error: same
+let h: ptr<Point> = alloc(1);
+free(h);                     // fine: alloc() results are yours to free
+```
+
+The trade-off is unbounded growth for programs that build strings in a long loop; a builder
+API (`sb_new` / `sb_add` / `sb_finish`) is the natural next step if that ever matters.
+
 `test.bat` (a thin wrapper over `test.ps1`) compiles every example, runs it, and diffs the
 output against `examples\*.expected`.
 

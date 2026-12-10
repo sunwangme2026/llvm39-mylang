@@ -25,6 +25,9 @@ scripts\llvm39-build.bat            # ninja
 python scripts\patch-lld-coff-only.py     # drop ELF/MachO subdirectories
 python scripts\patch-lld-coff-only2.py    # drop the Darwin driver
 python scripts\patch-lld-coff-only3.py    # drop the now-empty lldDriver library
+# lld ends a successful link with exit(0) ("Call exit to avoid calling destructors").
+# Compiled into a DLL and called as a library that kills the caller, so patch it:
+python scripts\patch-lld-no-exit.py
 # reconfigure, then: ninja lld      -> 15.5 MB lld.exe (vs 17.5 MB untrimmed)
 ```
 

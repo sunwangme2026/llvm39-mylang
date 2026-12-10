@@ -46,13 +46,24 @@ Language: `let` / `print` / `if` / `else` / `while` / `fn` / `return`, one type 
 | implementation | execution time | per recursive call |
 |---|---|---|
 | C `/O2` (MSVC) | ~28 ms | ~0.95 ns |
-| mylang AOT (`hello.exe`-style exe, 6 KB) | ~36 ms | ~1.2 ns |
-| mylang JIT (`mylang run`) | ~45 ms | ~1.5 ns |
+| mylang AOT, `-O0` (6 KB exe) | ~36 ms | ~1.2 ns |
+| mylang AOT, `-O2` | ~35 ms | ~1.2 ns |
+| mylang JIT, `-O0` | ~45 ms | ~1.5 ns |
+| mylang JIT, `-O2` | ~43 ms | ~1.4 ns |
 | CPython 3.14 | ~857 ms | ~28.8 ns |
 
-mylang runs **no optimization passes** (it goes straight from IR to codegen), so it lands
-next to MSVC `/Od`; the JIT is slightly slower than AOT because MCJIT routes intra-module
-calls through stubs.
+fib is call-heavy and has no loops, so optimization barely matters there (recursion is not
+inlined). A loop-heavy benchmark shows what `-O2` actually buys — 30M iterations of
+`s = s + i * i % 7` (`examples\bench.my`):
+
+| | `-O0` | `-O2` | speedup |
+|---|---|---|---|
+| AOT | 66 ms | 38 ms | 1.7x |
+| JIT | 72 ms | 46 ms | 1.6x |
+
+At `-O0` every variable is an `alloca` with load/store around it (no mem2reg), which is why
+the loop case improves while fib does not. The JIT is consistently slower than AOT because
+MCJIT routes intra-module calls through stubs.
 
 ## ir2exe
 

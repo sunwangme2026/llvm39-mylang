@@ -85,7 +85,9 @@ public:
         LLVMValueRef main_fn = LLVMAddFunction(mod_, "main", main_type);
         cur_fn_ = main_fn;
         cur_fn_name_ = "main";
-        fn_ret_["main"] = Ty::I32;
+        TypeInfo main_ret;
+        main_ret.ty = Ty::I32;
+        fn_ret_["main"] = main_ret;
         fn_params_["main"] = {};
         LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(ctx_, main_fn, "entry");
         LLVMPositionBuilderAtEnd(builder_, entry);
@@ -125,21 +127,39 @@ public:
     // 先把所有函数声明好（这样递归调用 / 前向调用都没问题）
     void DeclareFunctions(const std::vector<FnDecl>& fns) {
         for (const FnDecl& fn : fns) {
-            std::vector<Ty> ptypes = fn.param_types;
-            if (ptypes.size() != fn.params.size())
-                ptypes.assign(fn.params.size(), Ty::I64);
+            std::vector<TypeInfo> pinfo;
+            pinfo.reserve(fn.params.size());
+            for (size_t i = 0; i < fn.params.size(); ++i) {
+                TypeInfo t;
+                t.ty = i < fn.param_types.size() ? fn.param_types[i] : Ty::I64;
+                t.elem = i < fn.param_elems.size() ? fn.param_elems[i] : Ty::I64;
+                t.name = i < fn.param_names.size() ? fn.param_names[i] : std::string();
+                if (t.ty == Ty::Arr)
+                    g_diag.Fail(1, 1, "arrays cannot be parameters yet");
+                if (t.ty == Ty::Struct && !struct_types_.count(t.name))
+                    g_diag.Fail(1, 1, "unknown struct '" + t.name + "'");
+                pinfo.push_back(t);
+            }
+            TypeInfo ret;
+            ret.ty = fn.ret;
+            ret.elem = fn.ret_elem;
+            ret.name = fn.ret_name;
+            if (ret.ty == Ty::Struct)
+                g_diag.Fail(1, 1, "structs cannot be returned yet: '" + fn.name + "'");
+            if (ret.ty == Ty::Arr)
+                g_diag.Fail(1, 1, "arrays cannot be returned yet: '" + fn.name + "'");
             std::vector<LLVMTypeRef> params;
-            params.reserve(ptypes.size());
-            for (Ty t : ptypes) params.push_back(LlvmTy(t));
+            params.reserve(pinfo.size());
+            for (const TypeInfo& t : pinfo) params.push_back(LlvmTyOf(t));
             LLVMTypeRef fn_type = LLVMFunctionType(
-                LlvmTy(fn.ret), params.empty() ? nullptr : params.data(),
+                LlvmTyOf(ret), params.empty() ? nullptr : params.data(),
                 (unsigned)params.size(), fn.variadic ? 1 : 0);
             // 模块里可能已经有同名声明（例如内置的 printf），复用它避免 printf.1
             LLVMValueRef fnv = LLVMGetNamedFunction(mod_, fn.name.c_str());
             if (!fnv) fnv = LLVMAddFunction(mod_, fn.name.c_str(), fn_type);
             fn_values_[fn.name] = fnv;
-            fn_params_[fn.name] = ptypes;
-            fn_ret_[fn.name] = fn.ret;
+            fn_params_[fn.name] = pinfo;
+            fn_ret_[fn.name] = ret;
             fn_variadic_[fn.name] = fn.variadic;
         }
     }
@@ -157,20 +177,25 @@ public:
         LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(ctx_, f, "entry");
         LLVMPositionBuilderAtEnd(builder_, entry);
         terminated_ = false;
-        const std::vector<Ty>& ptypes = fn_params_[fn.name];
+        const std::vector<TypeInfo>& pinfo = fn_params_[fn.name];
         for (size_t i = 0; i < fn.params.size(); ++i) {
-            const Ty pt = i < ptypes.size() ? ptypes[i] : Ty::I64;
-            LLVMValueRef slot =
-                LLVMBuildAlloca(builder_, LlvmTy(pt), fn.params[i].c_str());
-            LLVMBuildStore(builder_, LLVMGetParam(f, (unsigned)i), slot);
-            BindVar(fn.params[i], slot, pt);
+            const TypeInfo& t = pinfo[i];
+            LLVMValueRef pv = LLVMGetParam(f, (unsigned)i);
+            LLVMValueRef slot = LLVMBuildAlloca(builder_, LLVMTypeOf(pv),
+                                                fn.params[i].c_str());
+            LLVMBuildStore(builder_, pv, slot);
+            if (t.ty == Ty::Struct)
+                BindVar(fn.params[i], slot, Ty::Ptr, Ty::Struct, 0, t.name);
+            else
+                BindVar(fn.params[i], slot, t.ty, t.elem, 0, t.name);
         }
         for (const auto& s : fn.body) EmitStmt(s.get());
         if (!terminated_) {
-            const Ty rt = fn_ret_[fn.name];
-            LLVMValueRef zero = (rt == Ty::F64)
-                                    ? LLVMConstReal(LlvmTy(Ty::F64), 0.0)
-                                    : LLVMConstInt(LlvmTy(rt), 0, 0);
+            const TypeInfo& rt = fn_ret_[fn.name];
+            LLVMValueRef zero;
+            if (rt.ty == Ty::F64) zero = LLVMConstReal(LlvmTy(Ty::F64), 0.0);
+            else if (rt.ty == Ty::Ptr) zero = LLVMConstNull(LlvmTyOf(rt));
+            else zero = LLVMConstInt(LlvmTy(rt.ty), 0, 0);
             LLVMBuildRet(builder_, zero);
         }
 
@@ -314,6 +339,18 @@ private:
         }
     }
 
+    struct TypeInfo {
+        Ty ty = Ty::I64;
+        Ty elem = Ty::I64;   // ptr 的 pointee
+        std::string name;    // 结构体名
+    };
+
+    LLVMTypeRef LlvmTyOf(const TypeInfo& t) {
+        if (t.ty == Ty::Ptr) return PtrTyFor(t.elem, t.name);
+        if (t.ty == Ty::Struct) return LLVMPointerType(struct_types_.at(t.name), 0);
+        return LlvmTy(t.ty);
+    }
+
     struct VarInfo {
         LLVMValueRef slot = nullptr;
         Ty ty = Ty::I64;
@@ -453,7 +490,7 @@ private:
             auto it = fn_ret_.find(e->name);
             if (it == fn_ret_.end())
                 TypeError(e, "unknown function '" + e->name + "'");
-            return it->second;
+            return it->second.ty;
         }
         case Expr::Unary: {
             Ty t = TypeOf(e->lhs.get());
@@ -780,9 +817,9 @@ private:
             break;
         }
         case Stmt::Return: {
-            auto it = fn_ret_.find(cur_fn_name_);
-            const Ty want = (it == fn_ret_.end()) ? Ty::I64 : it->second;
-            LLVMBuildRet(builder_, EmitExprAs(s->expr.get(), want));
+            const TypeInfo want =
+                (fn_ret_.count(cur_fn_name_) ? fn_ret_[cur_fn_name_] : TypeInfo{});
+            LLVMBuildRet(builder_, EmitExprAs(s->expr.get(), want.ty));
             terminated_ = true;
             break;
         }
@@ -986,7 +1023,7 @@ private:
             auto it = fn_values_.find(e->name);
             if (it == fn_values_.end())
                 TypeError(e, "unknown function '" + e->name + "'");
-            const std::vector<Ty>& params = fn_params_[e->name];
+            const std::vector<TypeInfo>& params = fn_params_[e->name];
             const bool variadic = fn_variadic_[e->name];
             if (variadic ? e->args.size() < params.size()
                          : e->args.size() != params.size())
@@ -997,10 +1034,27 @@ private:
             std::vector<LLVMValueRef> args;
             args.reserve(e->args.size());
             for (size_t i = 0; i < e->args.size(); ++i) {
-                if (i < params.size())
-                    args.push_back(EmitExprAs(e->args[i].get(), params[i]));
-                else
+                if (i >= params.size()) {
                     args.push_back(EmitExpr(e->args[i].get()));  // 变参部分原样传
+                    continue;
+                }
+                const TypeInfo& pt = params[i];
+                if (pt.ty == Ty::Struct) {
+                    // 结构体按引用传：要求实参是结构体变量，传它的地址
+                    const Expr* a = e->args[i].get();
+                    if (a->kind != Expr::Var)
+                        TypeError(a, "struct arguments must be variables for now");
+                    const VarInfo& v = RequireVar(a->name, a);
+                    if (v.ty == Ty::Struct) {
+                        args.push_back(v.slot);
+                    } else if (v.ty == Ty::Ptr && v.elem == Ty::Struct) {
+                        args.push_back(LLVMBuildLoad(builder_, v.slot, "ptr"));
+                    } else {
+                        TypeError(a, "'" + a->name + "' is not a struct");
+                    }
+                    continue;
+                }
+                args.push_back(EmitExprAs(e->args[i].get(), pt.ty));
             }
             return LLVMBuildCall(builder_, it->second, args.data(), (unsigned)args.size(),
                                  e->name.c_str());
@@ -1076,8 +1130,8 @@ private:
     LLVMValueRef panic_ = nullptr;
     LLVMValueRef null_fail_ = nullptr;
     std::map<std::string, bool> fn_variadic_;
-    std::map<std::string, std::vector<Ty>> fn_params_;
-    std::map<std::string, Ty> fn_ret_;
+    std::map<std::string, std::vector<TypeInfo>> fn_params_;
+    std::map<std::string, TypeInfo> fn_ret_;
     std::map<std::string, LLVMTypeRef> struct_types_;
     std::map<std::string, std::map<std::string, int>> struct_fields_;
     std::map<std::string, Ty> field_types_;

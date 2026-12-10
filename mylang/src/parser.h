@@ -78,14 +78,24 @@ public:
                 }
                 fn.params.push_back(Expect(Tok::Ident, "a parameter name").text);
                 bool has = false;
-                fn.param_types.push_back(ParseOptionalType(&has));
+                bool is_array = false;
+                Ty elem = Ty::I64;
+                long long len = 0;
+                Ty ptr_elem = Ty::I64;
+                std::string type_name;
+                fn.param_types.push_back(ParseOptionalType(&has, &is_array, &elem, &len,
+                                                           &type_name, &ptr_elem));
+                fn.param_elems.push_back(ptr_elem);
+                fn.param_names.push_back(type_name);
                 if (!Accept(Tok::Comma)) break;
             }
         } else {
             fn.param_types.clear();
         }
         Expect(Tok::RParen, "')'");
-        if (Accept(Tok::Arrow)) fn.ret = ParseTypeName();
+        if (Accept(Tok::Arrow)) {
+            fn.ret = ParseTypeName(&fn.ret_name, &fn.ret_elem);
+        }
         if (Accept(Tok::Semi)) return fn;   // 只有声明
         auto body = ParseBlock();
         fn.body = std::move(body->body);

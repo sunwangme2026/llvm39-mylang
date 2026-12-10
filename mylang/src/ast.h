@@ -64,7 +64,11 @@ struct FnDecl {
     std::string name;
     std::vector<std::string> params;
     std::vector<Ty> param_types;
+    std::vector<Ty> param_elems;          // ptr<T> / ptr<Struct> 的 pointee
+    std::vector<std::string> param_names; // 结构体参数名
     Ty ret = Ty::I64;
+    Ty ret_elem = Ty::I64;
+    std::string ret_name;
     bool is_extern = false;   // 只有声明，没有函数体
     bool variadic = false;    // extern fn printf(fmt: str, ...)
     std::vector<StmtPtr> body;

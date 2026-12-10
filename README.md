@@ -115,6 +115,21 @@ q.x = 3;            // auto-dereferenced field write
 Every dereference is null-checked (mylang: runtime error: null pointer dereference,
 exit status 1).
 
+Structs are passed **by reference** (the ABI passes a pointer), so a function can mutate the
+caller's struct; pointers and scalars pass by value. Pointer returns work:
+
+`
+fn bump(p: Point, delta: i64) -> i64 {
+    p.x = p.x + delta;      // mutates the caller's Point
+    return p.x;
+}
+
+fn pick(a: ptr<i64>, b: ptr<i64>) -> ptr<i64> {
+    if (*a > *b) { return a; }
+    return b;
+}
+`
+
 Still missing: general pointers (`&x` / `*p`), array parameters/returns, a standard
 library, and a module system. Default optimization is `-O1`; `-O0`..`-O3` selectable.
 

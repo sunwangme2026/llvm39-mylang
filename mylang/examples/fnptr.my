@@ -1,0 +1,48 @@
+// fnptr.my —— 结构体按引用传参、指针参数与指针返回
+// 期望输出：
+//   25          （area(&r)：5x5）
+//   7           （add(p)：3+4）
+//   4           （bump 改了调用方的 p.x）
+//   99          （pick 返回较大的那个指针，解引用得 99）
+
+struct Rect { w: i64, h: i64 }
+struct Point { x: i64, y: i64 }
+
+fn area(r: Rect) -> i64 {
+    return r.w * r.h;
+}
+
+fn add(p: Point) -> i64 {
+    return p.x + p.y;
+}
+
+fn bump(p: Point, delta: i64) -> i64 {
+    p.x = p.x + delta;      // 改的是调用方的结构体（按引用传）
+    return p.x;
+}
+
+// 返回指向较大值的指针（指针参数 + 指针返回）
+fn pick(a: ptr<i64>, b: ptr<i64>) -> ptr<i64> {
+    if (*a > *b) {
+        return a;
+    }
+    return b;
+}
+
+let r: Rect;
+r.w = 5;
+r.h = 5;
+print(area(r));
+
+let p: Point;
+p.x = 3;
+p.y = 4;
+print(add(p));
+
+print(bump(p, 1));
+
+let a: i64 = 99;
+let b: i64 = 1;
+let q: ptr<i64>;
+q = pick(&a, &b);
+print(*q);

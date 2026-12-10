@@ -1,6 +1,7 @@
 // mylang - a tiny language that compiles straight to a Windows exe.
 
 #include "codegen.h"
+#include "diag.h"
 #include "lexer.h"
 #include "linker.h"
 #include "parser.h"
@@ -98,6 +99,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "mylang: cannot read %s\n", input.c_str());
         return 1;
     }
+
+    g_diag.SetSource(input, src);
 
     // 前端
     Lexer lexer(src);

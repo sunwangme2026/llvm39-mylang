@@ -8,29 +8,53 @@
 #include <string>
 #include <vector>
 
+// 语言里的类型。暂时只有这四个；指针/数组/结构体在后面的批次里加。
+enum class Ty { I64, I32, F64, Bool };
+
+inline const char* TyName(Ty t) {
+    switch (t) {
+    case Ty::I32: return "i32";
+    case Ty::F64: return "f64";
+    case Ty::Bool: return "bool";
+    case Ty::I64:
+    default: return "i64";
+    }
+}
+
+inline bool TyIsArith(Ty t) { return t == Ty::I64 || t == Ty::I32 || t == Ty::F64; }
+inline bool TyIsNum(Ty t) { return TyIsArith(t); }
+
 struct Expr;
 struct Stmt;
 using ExprPtr = std::unique_ptr<Expr>;
 using StmtPtr = std::unique_ptr<Stmt>;
 
 struct Expr {
-    enum Kind { Num, Var, Binary, Unary, Call } kind = Num;
+    enum Kind { Num, FloatLit, BoolLit, Var, Binary, Unary, Call } kind = Num;
     long long value = 0;   // Num
+    double fval = 0;       // FloatLit
+    bool bval = false;     // BoolLit
     std::string name;      // Var / Call 的函数名
     Tok op = Tok::End;     // Binary / Unary
     ExprPtr lhs, rhs;
     std::vector<ExprPtr> args;   // Call
+    int line = 0;                // 位置，用于诊断
+    int col = 0;
 };
 
 struct FnDecl {
     std::string name;
     std::vector<std::string> params;
+    std::vector<Ty> param_types;
+    Ty ret = Ty::I64;
     std::vector<StmtPtr> body;
 };
 
 struct Stmt {
     enum Kind { Let, Assign, Print, If, While, Block, Empty, Return } kind = Empty;
     std::string name;      // Let / Assign
+    Ty decl = Ty::I64;     // Let 的声明类型
+    bool annotated = false;  // Let 是否写了 `: T`
     ExprPtr expr;          // Let / Assign / Print / If / While 的条件
     std::vector<StmtPtr> body;   // Block
     std::vector<StmtPtr> orelse; // If 的 else 分支

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ast.h"
+#include "diag.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -38,16 +39,10 @@ public:
         LLVMTypeRef printf_type = LLVMFunctionType(i32_, params, 1, 1);
         printf_ = LLVMAddFunction(mod_, "printf", printf_type);
 
-        // 打印用的格式串 "%lld\n"
-        const char* fmt = "%lld\n";
-        LLVMValueRef str = LLVMConstStringInContext(
-            ctx_, fmt, (unsigned)std::strlen(fmt) + 1, 1);
-        fmt_ = LLVMAddGlobal(mod_, LLVMArrayType(i8_, (unsigned)std::strlen(fmt) + 1),
-                             ".fmt.i64");
-        LLVMSetInitializer(fmt_, str);
-        LLVMSetGlobalConstant(fmt_, 1);
-        LLVMSetLinkage(fmt_, LLVMPrivateLinkage);
-        LLVMSetUnnamedAddr(fmt_, 1);
+        // 打印用的格式串，按类型选：i64 / i32 / f64（bool 走 i64 打印成 1/0）
+        fmt_i64_ = FmtGlobal(".fmt.i64", "%lld\n");
+        fmt_i32_ = FmtGlobal(".fmt.i32", "%d\n");
+        fmt_f64_ = FmtGlobal(".fmt.f64", "%g\n");
 
         if (repl_ || host_print_mode_) {
             // 打印走宿主导出函数，避免 JIT 里的 printf 用到别的 CRT 缓冲
@@ -56,6 +51,17 @@ public:
                 mod_, "mylang_print_i64", LLVMFunctionType(LLVMVoidTypeInContext(ctx_),
                                                           params, 1, 0));
         }
+    }
+
+    LLVMValueRef FmtGlobal(const char* name, const char* fmt) {
+        const unsigned len = (unsigned)std::strlen(fmt) + 1;
+        LLVMValueRef str = LLVMConstStringInContext(ctx_, fmt, len, 1);
+        LLVMValueRef g = LLVMAddGlobal(mod_, LLVMArrayType(i8_, len), name);
+        LLVMSetInitializer(g, str);
+        LLVMSetGlobalConstant(g, 1);
+        LLVMSetLinkage(g, LLVMPrivateLinkage);
+        LLVMSetUnnamedAddr(g, 1);
+        return g;
     }
 
     ~Codegen() {
@@ -69,11 +75,16 @@ public:
         LLVMTypeRef main_type = LLVMFunctionType(i32_, nullptr, 0, 0);
         LLVMValueRef main_fn = LLVMAddFunction(mod_, "main", main_type);
         cur_fn_ = main_fn;
+        cur_fn_name_ = "main";
+        fn_ret_["main"] = Ty::I32;
+        fn_params_["main"] = {};
         LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(ctx_, main_fn, "entry");
         LLVMPositionBuilderAtEnd(builder_, entry);
 
         terminated_ = false;
+        EnterScope();
         for (const auto& s : prog) EmitStmt(s.get());
+        LeaveScope();
         LLVMBuildRet(builder_, LLVMConstInt(i32_, 0, 0));
 
         // lld 3.9 不会合成 MSVC 的 CFG 表符号，自己定义成空表（link.exe 会自动合成，lld 不会）
@@ -84,35 +95,53 @@ public:
     // 先把所有函数声明好（这样递归调用 / 前向调用都没问题）
     void DeclareFunctions(const std::vector<FnDecl>& fns) {
         for (const FnDecl& fn : fns) {
-            std::vector<LLVMTypeRef> params(fn.params.size(), i64_);
+            std::vector<Ty> ptypes = fn.param_types;
+            if (ptypes.size() != fn.params.size())
+                ptypes.assign(fn.params.size(), Ty::I64);
+            std::vector<LLVMTypeRef> params;
+            params.reserve(ptypes.size());
+            for (Ty t : ptypes) params.push_back(LlvmTy(t));
             LLVMTypeRef fn_type =
-                LLVMFunctionType(i64_, params.empty() ? nullptr : params.data(),
+                LLVMFunctionType(LlvmTy(fn.ret), params.empty() ? nullptr : params.data(),
                                  (unsigned)params.size(), 0);
             fn_values_[fn.name] = LLVMAddFunction(mod_, fn.name.c_str(), fn_type);
+            fn_params_[fn.name] = ptypes;
+            fn_ret_[fn.name] = fn.ret;
         }
     }
 
     void EmitFunction(const FnDecl& fn) {
         LLVMValueRef f = fn_values_[fn.name];
         cur_fn_ = f;
+        cur_fn_name_ = fn.name;
 
-        // 每个函数一份新的变量表
-        std::map<std::string, LLVMValueRef> saved_vars;
-        saved_vars.swap(vars_);
+        // 每个函数一份新的作用域栈
+        auto saved_scopes = std::move(scopes_);
+        scopes_.clear();
+        EnterScope();
 
         LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(ctx_, f, "entry");
         LLVMPositionBuilderAtEnd(builder_, entry);
         terminated_ = false;
+        const std::vector<Ty>& ptypes = fn_params_[fn.name];
         for (size_t i = 0; i < fn.params.size(); ++i) {
+            const Ty pt = i < ptypes.size() ? ptypes[i] : Ty::I64;
             LLVMValueRef slot =
-                LLVMBuildAlloca(builder_, i64_, fn.params[i].c_str());
+                LLVMBuildAlloca(builder_, LlvmTy(pt), fn.params[i].c_str());
             LLVMBuildStore(builder_, LLVMGetParam(f, (unsigned)i), slot);
-            vars_[fn.params[i]] = slot;
+            BindVar(fn.params[i], slot, pt);
         }
         for (const auto& s : fn.body) EmitStmt(s.get());
-        if (!terminated_) LLVMBuildRet(builder_, LLVMConstInt(i64_, 0, 0));
+        if (!terminated_) {
+            const Ty rt = fn_ret_[fn.name];
+            LLVMValueRef zero = (rt == Ty::F64)
+                                    ? LLVMConstReal(LlvmTy(Ty::F64), 0.0)
+                                    : LLVMConstInt(LlvmTy(rt), 0, 0);
+            LLVMBuildRet(builder_, zero);
+        }
 
-        vars_.swap(saved_vars);
+        LeaveScope();
+        scopes_ = std::move(saved_scopes);
     }
 
     void AddGuardStubs() {
@@ -128,6 +157,12 @@ public:
             LLVMSetInitializer(g, LLVMConstInt(i64_, 0, 0));
             LLVMSetLinkage(g, LLVMExternalLinkage);
         }
+
+        // 用到浮点数时，MSVC 的链接器要求存在 _fltused（一般由 CRT 启动对象提供）。
+        // 我们不走 CRT 启动，就自己定义它。
+        LLVMValueRef flt = LLVMAddGlobal(mod_, i32_, "_fltused");
+        LLVMSetInitializer(flt, LLVMConstInt(i32_, 1, 0));
+        LLVMSetLinkage(flt, LLVMExternalLinkage);
     }
 
     // 跑 LLVM 的优化流水线（legacy PassManager）
@@ -233,20 +268,56 @@ private:
         return slot_index_ext_ ? *slot_index_ext_ : slot_index_own_;
     }
 
-    // --- 变量：默认 alloca + load/store（赋值不需要 phi）；
-    //     REPL 模式下改成宿主提供的 i64 数组槽位。
-    std::map<std::string, LLVMValueRef> vars_;
+    // ---------------------------------------------------------------- 类型
+    LLVMTypeRef LlvmTy(Ty t) const {
+        switch (t) {
+        case Ty::I32: return LLVMInt32TypeInContext(ctx_);
+        case Ty::F64: return LLVMDoubleTypeInContext(ctx_);
+        case Ty::Bool: return LLVMInt1TypeInContext(ctx_);
+        case Ty::I64:
+        default: return i64_;
+        }
+    }
 
+    struct VarInfo {
+        LLVMValueRef slot = nullptr;
+        Ty ty = Ty::I64;
+    };
+
+    // 变量表：作用域栈。REPL 模式走宿主槽位，不用这个。
+    std::vector<std::map<std::string, VarInfo>> scopes_;
+
+    void EnterScope() { scopes_.emplace_back(); }
+    void LeaveScope() {
+        if (!scopes_.empty()) scopes_.pop_back();
+    }
+    void BindVar(const std::string& name, LLVMValueRef slot, Ty ty) {
+        if (scopes_.empty()) EnterScope();
+        scopes_.back()[name] = VarInfo{slot, ty};
+    }
+    const VarInfo* FindVar(const std::string& name) const {
+        for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
+            auto found = it->find(name);
+            if (found != it->end()) return &found->second;
+        }
+        return nullptr;
+    }
+    const VarInfo& RequireVar(const std::string& name, const Expr* at) {
+        if (const VarInfo* v = FindVar(name)) return *v;
+        g_diag.Fail(at ? at->line : 1, at ? at->col : 1,
+                    "undefined variable '" + name + "'");
+    }
+
+    // REPL：变量住在外面的 i64 数组里（宿主持有的 std::vector<long long>）
     LLVMValueRef SlotPtr(const std::string& name, bool create, int line) {
+        (void)line;
         auto& map = slot_map();
         auto& list = slots();
         auto it = map.find(name);
         int idx;
         if (it == map.end()) {
-            if (!create) {
-                std::fprintf(stderr, "mylang: undefined variable '%s'\n", name.c_str());
-                std::exit(1);
-            }
+            if (!create)
+                g_diag.Fail(1, 1, "undefined variable '" + name + "'");
             idx = (int)list.size();
             list.push_back(name);
             map[name] = idx;
@@ -257,14 +328,192 @@ private:
         return LLVMBuildGEP(builder_, vars_arg_, &index, 1, name.c_str());
     }
 
-    LLVMValueRef LookupVar(const std::string& name, int line) {
-        auto it = vars_.find(name);
-        if (it == vars_.end()) {
-            std::fprintf(stderr, "mylang: line %d: undefined variable '%s'\n", line,
-                         name.c_str());
-            std::exit(1);
+    static bool IsComparison(Tok op) {
+        return op == Tok::Lt || op == Tok::Le || op == Tok::Gt || op == Tok::Ge ||
+               op == Tok::EqEq || op == Tok::NotEq;
+    }
+
+    static LLVMIntPredicate IcmpPred(Tok op) {
+        switch (op) {
+        case Tok::Lt: return LLVMIntSLT;
+        case Tok::Le: return LLVMIntSLE;
+        case Tok::Gt: return LLVMIntSGT;
+        case Tok::Ge: return LLVMIntSGE;
+        case Tok::EqEq: return LLVMIntEQ;
+        default: return LLVMIntNE;
         }
-        return it->second;
+    }
+
+    static LLVMRealPredicate FcmpPred(Tok op) {
+        switch (op) {
+        case Tok::Lt: return LLVMRealOLT;
+        case Tok::Le: return LLVMRealOLE;
+        case Tok::Gt: return LLVMRealOGT;
+        case Tok::Ge: return LLVMRealOGE;
+        case Tok::EqEq: return LLVMRealOEQ;
+        default: return LLVMRealONE;
+        }
+    }
+
+    [[noreturn]] void TypeError(const Expr* e, const std::string& msg) {
+        g_diag.Fail(e ? e->line : 1, e ? e->col : 1, msg);
+    }
+
+    // 表达式的类型（整数字面量默认 i64，会在 EmitExprAs 里按上下文适配）
+    Ty TypeOf(const Expr* e) {
+        switch (e->kind) {
+        case Expr::Num: return Ty::I64;
+        case Expr::FloatLit: return Ty::F64;
+        case Expr::BoolLit: return Ty::Bool;
+        case Expr::Var: return RequireVar(e->name, e).ty;
+        case Expr::Call: {
+            auto it = fn_ret_.find(e->name);
+            if (it == fn_ret_.end())
+                TypeError(e, "unknown function '" + e->name + "'");
+            return it->second;
+        }
+        case Expr::Unary: {
+            Ty t = TypeOf(e->lhs.get());
+            if (!TyIsNum(t))
+                TypeError(e, "unary '-' needs a number, got " + std::string(TyName(t)));
+            return t;
+        }
+        case Expr::Binary: {
+            Ty op_ty = Ty::I64;
+            return BinaryType(e, &op_ty);
+        }
+        }
+        return Ty::I64;
+    }
+
+    // 二元运算：校验两侧类型，返回结果类型（比较 -> bool）
+    Ty BinaryType(const Expr* e, Ty* operand_ty) {
+        Ty l = TypeOf(e->lhs.get());
+        Ty r = TypeOf(e->rhs.get());
+        // 整型字面量跟着另一侧走：`1 + 2.5`、`x: f64 = 1`
+        if (e->lhs->kind == Expr::Num && TyIsNum(r)) l = r;
+        if (e->rhs->kind == Expr::Num && TyIsNum(l)) r = l;
+        if (l != r)
+            TypeError(e, std::string("operand types differ: ") + TyName(l) + " vs " +
+                             TyName(r) + " (no implicit conversion)");
+        *operand_ty = l;
+        if (IsComparison(e->op)) {
+            if (l == Ty::Bool && e->op != Tok::EqEq && e->op != Tok::NotEq)
+                TypeError(e, "only == and != can compare bools");
+            return Ty::Bool;
+        }
+        if (l == Ty::Bool) TypeError(e, "arithmetic on bool");
+        return l;
+    }
+
+    // 常量求值：只处理整数/浮点字面量和它们的四则运算，用于按目标类型折叠
+    bool EvalConst(const Expr* e, bool as_float, double* out_f, long long* out_i,
+                   bool* is_float) {
+        switch (e->kind) {
+        case Expr::Num:
+            *out_i = e->value;
+            *out_f = (double)e->value;
+            *is_float = false;
+            return true;
+        case Expr::FloatLit:
+            if (!as_float) return false;
+            *out_f = e->fval;
+            *is_float = true;
+            return true;
+        case Expr::Unary: {
+            if (!EvalConst(e->lhs.get(), as_float, out_f, out_i, is_float)) return false;
+            if (*is_float) *out_f = -*out_f;
+            else *out_i = -*out_i;
+            return true;
+        }
+        case Expr::Binary: {
+            double lf = 0, rf = 0;
+            long long li = 0, ri = 0;
+            bool lfl = false, rfl = false;
+            if (!EvalConst(e->lhs.get(), as_float, &lf, &li, &lfl)) return false;
+            if (!EvalConst(e->rhs.get(), as_float, &rf, &ri, &rfl)) return false;
+            const bool use_float = lfl || rfl || as_float;
+            if (use_float) {
+                const double a = lfl ? lf : (double)li;
+                const double b = rfl ? rf : (double)ri;
+                switch (e->op) {
+                case Tok::Plus: *out_f = a + b; break;
+                case Tok::Minus: *out_f = a - b; break;
+                case Tok::Star: *out_f = a * b; break;
+                case Tok::Slash:
+                    if (b == 0.0) return false;
+                    *out_f = a / b;
+                    break;
+                default: return false;
+                }
+                *is_float = true;
+                return true;
+            }
+            switch (e->op) {
+            case Tok::Plus: *out_i = li + ri; break;
+            case Tok::Minus: *out_i = li - ri; break;
+            case Tok::Star: *out_i = li * ri; break;
+            case Tok::Slash:
+                if (ri == 0) return false;
+                *out_i = li / ri;
+                break;
+            case Tok::Percent:
+                if (ri == 0) return false;
+                *out_i = li % ri;
+                break;
+            default: return false;
+            }
+            *is_float = false;
+            return true;
+        }
+        default:
+            return false;
+        }
+    }
+
+    // 把表达式编译成 want 类型的值（整数字面量按需要变成 i32/f64）
+    LLVMValueRef EmitExprAs(const Expr* e, Ty want) {
+        if (e->kind == Expr::Num) {
+            switch (want) {
+            case Ty::F64:
+                return LLVMConstReal(LlvmTy(Ty::F64), (double)e->value);
+            case Ty::I32:
+                return LLVMConstInt(LlvmTy(Ty::I32), (unsigned long long)e->value, 1);
+            case Ty::Bool:
+                TypeError(e, "expected bool, got an integer literal");
+            case Ty::I64:
+            default:
+                return LLVMConstInt(i64_, (unsigned long long)e->value, 0);
+            }
+        }
+        if (e->kind == Expr::FloatLit) {
+            if (want != Ty::F64)
+                TypeError(e, std::string("expected ") + TyName(want) + ", got f64");
+            return LLVMConstReal(LlvmTy(Ty::F64), e->fval);
+        }
+        if (e->kind == Expr::BoolLit) {
+            if (want != Ty::Bool)
+                TypeError(e, std::string("expected ") + TyName(want) + ", got bool");
+            return LLVMConstInt(LlvmTy(Ty::Bool), e->bval ? 1 : 0, 0);
+        }
+        const Ty actual = TypeOf(e);
+        if (actual != want) {
+            if (TyIsNum(want) && TyIsNum(actual)) {
+                double f = 0;
+                long long i = 0;
+                bool is_float = false;
+                if (EvalConst(e, want == Ty::F64, &f, &i, &is_float)) {
+                    if (want == Ty::F64)
+                        return LLVMConstReal(LlvmTy(Ty::F64), is_float ? f : (double)i);
+                    return LLVMConstInt(LlvmTy(want),
+                                        (unsigned long long)(is_float ? (long long)f : i),
+                                        1);
+                }
+            }
+            TypeError(e, std::string("expected ") + TyName(want) + ", got " +
+                             TyName(actual));
+        }
+        return EmitExpr(e);
     }
 
     void EmitStmt(const Stmt* s) {
@@ -272,47 +521,66 @@ private:
         case Stmt::Empty:
             break;
         case Stmt::Let: {
-            LLVMValueRef val = EmitExpr(s->expr.get());
+            Ty ty = s->annotated ? s->decl : TypeOf(s->expr.get());
+            if (repl_ && ty != Ty::I64)
+                TypeError(s->expr.get(), "the REPL only supports i64 variables");
+            LLVMValueRef val = EmitExprAs(s->expr.get(), ty);
             if (repl_) {
                 LLVMBuildStore(builder_, val, SlotPtr(s->name, true, 0));
             } else {
-                LLVMValueRef slot = LLVMBuildAlloca(builder_, i64_, s->name.c_str());
+                LLVMValueRef slot = LLVMBuildAlloca(builder_, LlvmTy(ty), s->name.c_str());
                 LLVMBuildStore(builder_, val, slot);
-                vars_[s->name] = slot;
+                BindVar(s->name, slot, ty);
             }
             break;
         }
         case Stmt::Assign: {
-            LLVMValueRef val = EmitExpr(s->expr.get());
             if (repl_) {
-                LLVMBuildStore(builder_, val, SlotPtr(s->name, false, 0));
+                LLVMBuildStore(builder_, EmitExprAs(s->expr.get(), Ty::I64),
+                               SlotPtr(s->name, false, 0));
             } else {
-                LLVMBuildStore(builder_, val, LookupVar(s->name, 0));
+                const VarInfo& v = RequireVar(s->name, s->expr.get());
+                LLVMBuildStore(builder_, EmitExprAs(s->expr.get(), v.ty), v.slot);
             }
             break;
         }
         case Stmt::Print: {
+            const Ty ty = TypeOf(s->expr.get());
             LLVMValueRef val = EmitExpr(s->expr.get());
-            if (s->name == "__expr__") {
-                // 裸表达式：值需要打印出来
-            }
             if (repl_ || host_print_mode_) {
+                if (ty == Ty::F64)
+                    TypeError(s->expr.get(),
+                              "printing f64 is not supported in run/repl yet");
+                if (ty == Ty::Bool) val = LLVMBuildZExt(builder_, val, i64_, "");
+                else if (ty == Ty::I32) val = LLVMBuildSExt(builder_, val, i64_, "");
                 LLVMValueRef call_args[1] = {val};
                 LLVMBuildCall(builder_, host_print_, call_args, 1, "");
                 break;
             }
+            LLVMValueRef fmt = fmt_i64_;
+            if (ty == Ty::I32) fmt = fmt_i32_;
+            else if (ty == Ty::F64) fmt = fmt_f64_;
+            else if (ty == Ty::Bool) {
+                val = LLVMBuildZExt(builder_, val, i64_, "");
+                fmt = fmt_i64_;
+            }
             LLVMValueRef idx[2] = {LLVMConstInt(i32_, 0, 0), LLVMConstInt(i32_, 0, 0)};
-            LLVMValueRef fmt = LLVMBuildGEP(builder_, fmt_, idx, 2, "");
-            LLVMValueRef call_args[2] = {fmt, val};
+            LLVMValueRef fmt_ptr = LLVMBuildGEP(builder_, fmt, idx, 2, "");
+            LLVMValueRef call_args[2] = {fmt_ptr, val};
             LLVMBuildCall(builder_, printf_, call_args, 2, "");
             break;
         }
-        case Stmt::Return:
-            LLVMBuildRet(builder_, EmitExpr(s->expr.get()));
+        case Stmt::Return: {
+            auto it = fn_ret_.find(cur_fn_name_);
+            const Ty want = (it == fn_ret_.end()) ? Ty::I64 : it->second;
+            LLVMBuildRet(builder_, EmitExprAs(s->expr.get(), want));
             terminated_ = true;
             break;
+        }
         case Stmt::Block:
+            EnterScope();
             for (const auto& st : s->body) EmitStmt(st.get());
+            LeaveScope();
             break;
         case Stmt::If: {
             LLVMValueRef cond = EmitCond(s->expr.get());
@@ -326,12 +594,16 @@ private:
 
             LLVMPositionBuilderAtEnd(builder_, then_bb);
             terminated_ = false;
+            EnterScope();
             for (const auto& st : s->body) EmitStmt(st.get());
+            LeaveScope();
             if (!terminated_) LLVMBuildBr(builder_, end_bb);
 
             LLVMPositionBuilderAtEnd(builder_, else_bb);
             terminated_ = false;
+            EnterScope();
             for (const auto& st : s->orelse) EmitStmt(st.get());
+            LeaveScope();
             if (!terminated_) LLVMBuildBr(builder_, end_bb);
 
             LLVMPositionBuilderAtEnd(builder_, end_bb);
@@ -354,7 +626,9 @@ private:
 
             LLVMPositionBuilderAtEnd(builder_, body_bb);
             terminated_ = false;
+            EnterScope();
             for (const auto& st : s->body) EmitStmt(st.get());
+            LeaveScope();
             if (!terminated_) LLVMBuildBr(builder_, cond_bb);
 
             LLVMPositionBuilderAtEnd(builder_, end_bb);
@@ -364,68 +638,102 @@ private:
         }
     }
 
-    // 条件：非 0 为真
+    // 条件：bool 直接用；数值等价于 != 0
     LLVMValueRef EmitCond(const Expr* e) {
+        const Ty t = TypeOf(e);
         LLVMValueRef v = EmitExpr(e);
+        if (t == Ty::Bool) return v;
+        if (t == Ty::F64)
+            return LLVMBuildFCmp(builder_, LLVMRealONE, v,
+                                 LLVMConstReal(LlvmTy(Ty::F64), 0.0), "cond");
+        if (t == Ty::I32)
+            return LLVMBuildICmp(builder_, LLVMIntNE, v,
+                                 LLVMConstInt(LlvmTy(Ty::I32), 0, 0), "cond");
         return LLVMBuildICmp(builder_, LLVMIntNE, v, LLVMConstInt(i64_, 0, 0), "cond");
     }
 
     LLVMValueRef EmitExpr(const Expr* e) {
         switch (e->kind) {
         case Expr::Num: return LLVMConstInt(i64_, (unsigned long long)e->value, 0);
-        case Expr::Var:
-            if (repl_)
-                return LLVMBuildLoad(builder_, SlotPtr(e->name, false, 0), e->name.c_str());
-            return LLVMBuildLoad(builder_, LookupVar(e->name, 0), e->name.c_str());
+        case Expr::FloatLit: return LLVMConstReal(LlvmTy(Ty::F64), e->fval);
+        case Expr::BoolLit: return LLVMConstInt(LlvmTy(Ty::Bool), e->bval ? 1 : 0, 0);
+        case Expr::Var: {
+            if (repl_) {
+                const Ty t = TypeOf(e);
+                if (t != Ty::I64)
+                    TypeError(e, "the REPL only supports i64 variables");
+                return LLVMBuildLoad(builder_, SlotPtr(e->name, false, 0),
+                                     e->name.c_str());
+            }
+            const VarInfo& v = RequireVar(e->name, e);
+            return LLVMBuildLoad(builder_, v.slot, e->name.c_str());
+        }
         case Expr::Call: {
             auto it = fn_values_.find(e->name);
-            if (it == fn_values_.end()) {
-                std::fprintf(stderr, "mylang: unknown function '%s'\n", e->name.c_str());
-                std::exit(1);
-            }
+            if (it == fn_values_.end())
+                TypeError(e, "unknown function '" + e->name + "'");
+            const std::vector<Ty>& params = fn_params_[e->name];
+            if (params.size() != e->args.size())
+                TypeError(e, "'" + e->name + "' expects " +
+                                 std::to_string(params.size()) + " argument(s), got " +
+                                 std::to_string(e->args.size()));
             std::vector<LLVMValueRef> args;
             args.reserve(e->args.size());
-            for (const auto& a : e->args) args.push_back(EmitExpr(a.get()));
-            return LLVMBuildCall(builder_, it->second,
-                                 args.empty() ? nullptr : args.data(),
-                                 (unsigned)args.size(), e->name.c_str());
+            for (size_t i = 0; i < e->args.size(); ++i)
+                args.push_back(EmitExprAs(e->args[i].get(), params[i]));
+            return LLVMBuildCall(builder_, it->second, args.data(), (unsigned)args.size(),
+                                 e->name.c_str());
         }
         case Expr::Unary: {
-            LLVMValueRef v = EmitExpr(e->lhs.get());
+            const Ty t = TypeOf(e);
+            LLVMValueRef v = EmitExprAs(e->lhs.get(), t);
+            if (t == Ty::F64) return LLVMBuildFNeg(builder_, v, "neg");
             return LLVMBuildNeg(builder_, v, "neg");
         }
         case Expr::Binary: {
-            LLVMValueRef l = EmitExpr(e->lhs.get());
-            LLVMValueRef r = EmitExpr(e->rhs.get());
-            switch (e->op) {
-            case Tok::Plus: return LLVMBuildAdd(builder_, l, r, "add");
-            case Tok::Minus: return LLVMBuildSub(builder_, l, r, "sub");
-            case Tok::Star: return LLVMBuildMul(builder_, l, r, "mul");
-            case Tok::Slash: return LLVMBuildSDiv(builder_, l, r, "div");
-            case Tok::Percent: return LLVMBuildSRem(builder_, l, r, "rem");
-            case Tok::Lt: return BoolToInt(LLVMBuildICmp(builder_, LLVMIntSLT, l, r, "lt"));
-            case Tok::Le: return BoolToInt(LLVMBuildICmp(builder_, LLVMIntSLE, l, r, "le"));
-            case Tok::Gt: return BoolToInt(LLVMBuildICmp(builder_, LLVMIntSGT, l, r, "gt"));
-            case Tok::Ge: return BoolToInt(LLVMBuildICmp(builder_, LLVMIntSGE, l, r, "ge"));
-            case Tok::EqEq: return BoolToInt(LLVMBuildICmp(builder_, LLVMIntEQ, l, r, "eq"));
-            case Tok::NotEq: return BoolToInt(LLVMBuildICmp(builder_, LLVMIntNE, l, r, "ne"));
-            default: break;
+            Ty op_ty = Ty::I64;
+            const Ty res = BinaryType(e, &op_ty);
+            LLVMValueRef l = EmitExprAs(e->lhs.get(), op_ty);
+            LLVMValueRef r = EmitExprAs(e->rhs.get(), op_ty);
+            if (res == Ty::Bool) {
+                if (op_ty == Ty::F64)
+                    return LLVMBuildFCmp(builder_, FcmpPred(e->op), l, r, "cmp");
+                return LLVMBuildICmp(builder_, IcmpPred(e->op), l, r, "cmp");
             }
-            break;
+            if (op_ty == Ty::F64) {
+                switch (e->op) {
+                case Tok::Plus: return LLVMBuildFAdd(builder_, l, r, "add");
+                case Tok::Minus: return LLVMBuildFSub(builder_, l, r, "sub");
+                case Tok::Star: return LLVMBuildFMul(builder_, l, r, "mul");
+                case Tok::Slash: return LLVMBuildFDiv(builder_, l, r, "div");
+                case Tok::Percent: return LLVMBuildFRem(builder_, l, r, "rem");
+                default: break;
+                }
+            } else {
+                switch (e->op) {
+                case Tok::Plus: return LLVMBuildAdd(builder_, l, r, "add");
+                case Tok::Minus: return LLVMBuildSub(builder_, l, r, "sub");
+                case Tok::Star: return LLVMBuildMul(builder_, l, r, "mul");
+                case Tok::Slash: return LLVMBuildSDiv(builder_, l, r, "div");
+                case Tok::Percent: return LLVMBuildSRem(builder_, l, r, "rem");
+                default: break;
+                }
+            }
+            TypeError(e, "unsupported operator for this type");
         }
         }
         return LLVMConstInt(i64_, 0, 0);
-    }
-
-    LLVMValueRef BoolToInt(LLVMValueRef b) {
-        return LLVMBuildZExt(builder_, b, i64_, "bool2int");
     }
 
     LLVMContextRef ctx_ = nullptr;
     LLVMModuleRef mod_ = nullptr;
     LLVMBuilderRef builder_ = nullptr;
     LLVMTypeRef i64_ = nullptr, i32_ = nullptr, i8_ = nullptr, i8ptr_ = nullptr;
-    LLVMValueRef printf_ = nullptr, fmt_ = nullptr;
+    LLVMValueRef printf_ = nullptr;
+    LLVMValueRef fmt_i64_ = nullptr, fmt_i32_ = nullptr, fmt_f64_ = nullptr;
+    std::map<std::string, std::vector<Ty>> fn_params_;
+    std::map<std::string, Ty> fn_ret_;
+    std::string cur_fn_name_;
     LLVMValueRef host_print_ = nullptr;   // REPL: 宿主导出的打印函数
     std::map<std::string, LLVMValueRef> fn_values_;   // 函数名 → LLVM 函数
     bool terminated_ = false;   // 当前基本块是否已有终结指令（return）

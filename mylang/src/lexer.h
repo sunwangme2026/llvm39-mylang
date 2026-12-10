@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "diag.h"
 #include "token.h"
 #include <cstdio>
 #include <cstdlib>
@@ -18,7 +19,7 @@ public:
         while (true) {
             SkipSpaceAndComments();
             if (at_ >= src_.size()) {
-                out.push_back({Tok::End, 0, "", line_});
+                out.push_back({Tok::End, 0, 0.0, "", line_, col_});
                 return out;
             }
             const char c = src_[at_];
@@ -41,8 +42,10 @@ private:
             if (c == '\n') {
                 ++line_;
                 ++at_;
+                col_ = 1;
             } else if (isspace((unsigned char)c)) {
                 ++at_;
+                ++col_;
             } else if (c == '/' && at_ + 1 < src_.size() && src_[at_ + 1] == '/') {
                 while (at_ < src_.size() && src_[at_] != '\n') ++at_;
             } else {
@@ -55,20 +58,33 @@ private:
         Token t;
         t.kind = Tok::Num;
         t.line = line_;
+        t.col = col_;
         const size_t start = at_;
         while (at_ < src_.size() && isdigit((unsigned char)src_[at_])) ++at_;
+        if (at_ + 1 < src_.size() && src_[at_] == '.' &&
+            isdigit((unsigned char)src_[at_ + 1])) {
+            ++at_;
+            while (at_ < src_.size() && isdigit((unsigned char)src_[at_])) ++at_;
+            t.kind = Tok::Float;
+            t.fval = std::strtod(src_.substr(start, at_ - start).c_str(), nullptr);
+            col_ += (int)(at_ - start);
+            return t;
+        }
         t.value = std::strtoll(src_.substr(start, at_ - start).c_str(), nullptr, 10);
+        col_ += (int)(at_ - start);
         return t;
     }
 
     Token Identifier() {
         Token t;
         t.line = line_;
+        t.col = col_;
         const size_t start = at_;
         while (at_ < src_.size() &&
                (isalnum((unsigned char)src_[at_]) || src_[at_] == '_'))
             ++at_;
         t.text = src_.substr(start, at_ - start);
+        col_ += (int)(at_ - start);
         if (t.text == "let") t.kind = Tok::KwLet;
         else if (t.text == "print") t.kind = Tok::KwPrint;
         else if (t.text == "if") t.kind = Tok::KwIf;
@@ -76,6 +92,8 @@ private:
         else if (t.text == "while") t.kind = Tok::KwWhile;
         else if (t.text == "fn") t.kind = Tok::KwFn;
         else if (t.text == "return") t.kind = Tok::KwReturn;
+        else if (t.text == "true") t.kind = Tok::KwTrue;
+        else if (t.text == "false") t.kind = Tok::KwFalse;
         else t.kind = Tok::Ident;
         return t;
     }
@@ -83,7 +101,9 @@ private:
     Token Punct() {
         Token t;
         t.line = line_;
+        t.col = col_;
         const char c = src_[at_++];
+        ++col_;
         switch (c) {
         case '(': t.kind = Tok::LParen; break;
         case ')': t.kind = Tok::RParen; break;
@@ -91,8 +111,17 @@ private:
         case '}': t.kind = Tok::RBrace; break;
         case ';': t.kind = Tok::Semi; break;
         case ',': t.kind = Tok::Comma; break;
+        case ':': t.kind = Tok::Colon; break;
         case '+': t.kind = Tok::Plus; break;
-        case '-': t.kind = Tok::Minus; break;
+        case '-':
+            if (Peek('>')) {
+                ++at_;
+                ++col_;
+                t.kind = Tok::Arrow;
+            } else {
+                t.kind = Tok::Minus;
+            }
+            break;
         case '*': t.kind = Tok::Star; break;
         case '/': t.kind = Tok::Slash; break;
         case '%': t.kind = Tok::Percent; break;
@@ -136,12 +165,12 @@ private:
 
     bool Peek(char c) const { return at_ < src_.size() && src_[at_] == c; }
 
-    [[noreturn]] void Fail(const std::string& msg) {
-        std::fprintf(stderr, "mylang: line %d: %s\n", line_, msg.c_str());
-        std::exit(1);
+    [[noreturn]] void Fail(const std::string& msg) const {
+        g_diag.Fail(line_, col_, msg);
     }
 
     std::string src_;
     size_t at_ = 0;
     int line_ = 1;
+    int col_ = 1;
 };

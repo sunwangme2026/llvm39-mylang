@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ast.h"
+#include "diag.h"
 #include "token.h"
 #include <cstdio>
 #include <cstdlib>
@@ -38,10 +39,15 @@ public:
         if (Cur().kind != Tok::RParen) {
             for (;;) {
                 fn.params.push_back(Expect(Tok::Ident, "a parameter name").text);
+                bool has = false;
+                fn.param_types.push_back(ParseOptionalType(&has));
                 if (!Accept(Tok::Comma)) break;
             }
+        } else {
+            fn.param_types.clear();
         }
         Expect(Tok::RParen, "')'");
+        if (Accept(Tok::Arrow)) fn.ret = ParseTypeName();
         auto body = ParseBlock();
         fn.body = std::move(body->body);
         return fn;
@@ -61,10 +67,8 @@ private:
         return false;
     }
     const Token& Expect(Tok k, const char* what) {
-        if (Cur().kind != k) {
-            std::fprintf(stderr, "mylang: line %d: expected %s\n", Cur().line, what);
-            std::exit(1);
-        }
+        if (Cur().kind != k) g_diag.Fail(Cur().line, Cur().col,
+                                         std::string("expected ") + what);
         return toks_[at_++];
     }
 
@@ -74,8 +78,7 @@ private:
         if (lenient_ && (Cur().kind == Tok::End || Cur().kind == Tok::RBrace ||
                           Cur().kind == Tok::KwElse))
             return;
-        std::fprintf(stderr, "mylang: line %d: expected ';'\n", Cur().line);
-        std::exit(1);
+        g_diag.Fail(Cur().line, Cur().col, "expected ';'");
     }
 
     StmtPtr ParseStmt() {
@@ -96,11 +99,32 @@ private:
         }
     }
 
+    // 类型名：i64 / i32 / f64 / bool
+    Ty ParseTypeName() {
+        const Token& t = Expect(Tok::Ident, "a type name (i64, i32, f64, bool)");
+        if (t.text == "i64") return Ty::I64;
+        if (t.text == "i32") return Ty::I32;
+        if (t.text == "f64") return Ty::F64;
+        if (t.text == "bool") return Ty::Bool;
+        g_diag.Fail(t.line, t.col, "unknown type '" + t.text + "'");
+    }
+
+    // 可选 `: T`
+    Ty ParseOptionalType(bool* has) {
+        if (Accept(Tok::Colon)) {
+            *has = true;
+            return ParseTypeName();
+        }
+        *has = false;
+        return Ty::I64;
+    }
+
     StmtPtr ParseLet() {
         Expect(Tok::KwLet, "'let'");
         auto s = std::make_unique<Stmt>();
         s->kind = Stmt::Let;
         s->name = Expect(Tok::Ident, "a variable name").text;
+        s->decl = ParseOptionalType(&s->annotated);
         Expect(Tok::Assign, "'='");
         s->expr = ParseExpr();
         Semi();
@@ -172,11 +196,8 @@ private:
         auto s = std::make_unique<Stmt>();
         s->kind = Stmt::Block;
         while (Cur().kind != Tok::RBrace) {
-            if (Cur().kind == Tok::End) {
-                std::fprintf(stderr, "mylang: line %d: unexpected end of file in block\n",
-                             Cur().line);
-                std::exit(1);
-            }
+            if (Cur().kind == Tok::End)
+                g_diag.Fail(Cur().line, Cur().col, "unexpected end of file in block");
             s->body.push_back(ParseStmt());
         }
         Expect(Tok::RBrace, "'}'");
@@ -211,10 +232,12 @@ private:
             if (k != Tok::Lt && k != Tok::Le && k != Tok::Gt && k != Tok::Ge &&
                 k != Tok::EqEq && k != Tok::NotEq)
                 return lhs;
-            ++at_;
+            const Token op_tok = toks_[at_++];
             auto e = std::make_unique<Expr>();
             e->kind = Expr::Binary;
             e->op = k;
+            e->line = op_tok.line;
+            e->col = op_tok.col;
             e->lhs = std::move(lhs);
             e->rhs = ParseAddSub();
             lhs = std::move(e);
@@ -224,10 +247,13 @@ private:
     ExprPtr ParseAddSub() {
         ExprPtr lhs = ParseMulDiv();
         while (Cur().kind == Tok::Plus || Cur().kind == Tok::Minus) {
-            const Tok k = toks_[at_++].kind;
+            const Token op_tok = toks_[at_++];
+            const Tok k = op_tok.kind;
             auto e = std::make_unique<Expr>();
             e->kind = Expr::Binary;
             e->op = k;
+            e->line = op_tok.line;
+            e->col = op_tok.col;
             e->lhs = std::move(lhs);
             e->rhs = ParseMulDiv();
             lhs = std::move(e);
@@ -239,10 +265,13 @@ private:
         ExprPtr lhs = ParseUnary();
         while (Cur().kind == Tok::Star || Cur().kind == Tok::Slash ||
                Cur().kind == Tok::Percent) {
-            const Tok k = toks_[at_++].kind;
+            const Token op_tok = toks_[at_++];
+            const Tok k = op_tok.kind;
             auto e = std::make_unique<Expr>();
             e->kind = Expr::Binary;
             e->op = k;
+            e->line = op_tok.line;
+            e->col = op_tok.col;
             e->lhs = std::move(lhs);
             e->rhs = ParseUnary();
             lhs = std::move(e);
@@ -252,10 +281,12 @@ private:
 
     ExprPtr ParseUnary() {
         if (Cur().kind == Tok::Minus) {
-            ++at_;
+            const Token op_tok = toks_[at_++];
             auto e = std::make_unique<Expr>();
             e->kind = Expr::Unary;
             e->op = Tok::Minus;
+            e->line = op_tok.line;
+            e->col = op_tok.col;
             e->lhs = ParseUnary();
             return e;
         }
@@ -263,14 +294,36 @@ private:
     }
 
     ExprPtr ParsePrimary() {
+        if (Cur().kind == Tok::KwTrue || Cur().kind == Tok::KwFalse) {
+            auto e = std::make_unique<Expr>();
+            e->kind = Expr::BoolLit;
+            e->line = Cur().line;
+            e->col = Cur().col;
+            e->bval = (Cur().kind == Tok::KwTrue);
+            ++at_;
+            return e;
+        }
+        if (Cur().kind == Tok::Float) {
+            auto e = std::make_unique<Expr>();
+            e->kind = Expr::FloatLit;
+            e->line = Cur().line;
+            e->col = Cur().col;
+            e->fval = Cur().fval;
+            ++at_;
+            return e;
+        }
         if (Cur().kind == Tok::Num) {
             auto e = std::make_unique<Expr>();
             e->kind = Expr::Num;
+            e->line = Cur().line;
+            e->col = Cur().col;
             e->value = toks_[at_++].value;
             return e;
         }
         if (Cur().kind == Tok::Ident) {
             auto e = std::make_unique<Expr>();
+            e->line = Cur().line;
+            e->col = Cur().col;
             e->name = toks_[at_++].text;
             if (Accept(Tok::LParen)) {          // 函数调用
                 e->kind = Expr::Call;
@@ -291,8 +344,7 @@ private:
             Expect(Tok::RParen, "')'");
             return e;
         }
-        std::fprintf(stderr, "mylang: line %d: expected an expression\n", Cur().line);
-        std::exit(1);
+        g_diag.Fail(Cur().line, Cur().col, "expected an expression");
     }
 
     std::vector<Token> toks_;

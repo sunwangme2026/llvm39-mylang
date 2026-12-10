@@ -38,8 +38,11 @@ fn fib(n) {
 print(fib(35));
 ```
 
-Language: `let` / `print` / `if` / `else` / `while` / `fn` / `return`, one type (int64),
-`+ - * / %`, `< <= > >= == !=`, unary `-`, `//` comments. No arrays or strings yet.
+Language: `let` / `print` / `if` / `else` / `while` / `fn` / `return`, four types
+(`i64`, `i32`, `f64`, `bool`), `+ - * / %`, `< <= > >= == !=`, unary `-`, `//` comments.
+Type annotations: `let x: i32 = 5;` and `fn half(x: f64) -> f64`. Integer literals adapt to
+the expected type (constant folding), but there are no implicit conversions between named
+types — `i32 + f64` is an error. No arrays, strings, structs or pointers yet.
 
 ### fib(35) on an i5-13500H
 

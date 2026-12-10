@@ -8,6 +8,7 @@
 enum class Tok {
     End,
     Num,
+    Float,
     Ident,
     KwLet,
     KwPrint,
@@ -16,7 +17,11 @@ enum class Tok {
     KwWhile,
     KwFn,
     KwReturn,
+    KwTrue,
+    KwFalse,
     Comma,
+    Colon,
+    Arrow,
     LParen,
     RParen,
     LBrace,
@@ -39,6 +44,8 @@ enum class Tok {
 struct Token {
     Tok kind = Tok::End;
     long long value = 0;
+    double fval = 0;
     std::string text;
     int line = 1;
+    int col = 1;
 };

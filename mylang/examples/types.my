@@ -1,0 +1,36 @@
+// types.my —— 类型系统演示：i32 / i64 / f64 / bool
+// 期望输出：
+//   42
+//   7
+//   3.5
+//   1
+//   true  = 1
+//   0.5
+
+fn half(x: f64) -> f64 {
+    return x / 2.0;
+}
+
+fn is_even(n: i32) -> bool {
+    return n % 2 == 0;
+}
+
+let big: i64 = 40 + 2;
+print(big);
+
+let small: i32 = 3 + 4;
+print(small);
+
+let f: f64 = 1.5 + 2.0;
+print(f);
+
+let flag: bool = is_even(4);
+print(flag);
+
+if (flag) {
+    print(1);
+} else {
+    print(0);
+}
+
+print(half(1.0));

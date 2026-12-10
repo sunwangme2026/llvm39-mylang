@@ -1,6 +1,6 @@
 # mylang 冒烟测试：编译 examples\*.my、运行，并与 .expected 对比输出。
 # 退出码默认要求 0；若存在 examples\<名字>.exit，则按里面的数字比对。
-# 用法：powershell -ExecutionPolicy Bypass -File test.ps1
+# 若存在 examples\<名字>.in，会把它作为标准输入喂给程序。
 $ErrorActionPreference = 'Continue'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ml = 'D:\ll39\bin\mylang.exe'
@@ -19,7 +19,13 @@ foreach ($src in Get-ChildItem (Join-Path $here 'examples\*.my')) {
         Write-Host "    BUILD FAILED"; $buildOut | ForEach-Object { "      $_" }
         $failed++; continue
     }
-    $actual = & $exe 2>&1 | Out-String
+
+    $inPath = Join-Path $here "examples\$name.in"
+    if (Test-Path $inPath) {
+        $actual = (Get-Content $inPath -Raw) | & $exe 2>&1 | Out-String
+    } else {
+        $actual = & $exe 2>&1 | Out-String
+    }
     $code = $LASTEXITCODE
 
     $expectedCode = 0

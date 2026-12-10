@@ -59,6 +59,13 @@ public:
         str_concat_ = LLVMAddFunction(
             mod_, "mylang_str_concat", LLVMFunctionType(i8ptr_, two_ptr, 2, 0));
 
+        // 输入：const char* mylang_read_line() / long long mylang_to_int(const char*)
+        read_line_ = LLVMAddFunction(
+            mod_, "mylang_read_line", LLVMFunctionType(i8ptr_, nullptr, 0, 0));
+        to_int_ = LLVMAddFunction(
+            mod_, "mylang_to_int", LLVMFunctionType(i64_, one_ptr, 1, 0));
+
+
         // 内存：i8* mylang_alloc(i64) / void mylang_free(i8*)
         LLVMTypeRef alloc_params[1] = {i64_};
         alloc_ = LLVMAddFunction(mod_, "mylang_alloc",
@@ -549,6 +556,8 @@ private:
             if (repl_) return Ty::I64;   // REPL 的变量槽位都是 i64
             return RequireVar(e->name, e).ty;
         case Expr::Call: {
+            if (e->name == "input") return Ty::Str;
+            if (e->name == "to_int") return Ty::I64;
             if (e->name == "len") return Ty::I64;
             if (e->name == "free") return Ty::I64;   // 语句里丢弃返回值
             if (e->name == "alloc") return Ty::Ptr;  // 真正的类型由上下文给出
@@ -1222,6 +1231,17 @@ private:
             return LLVMBuildLoad(builder_, v.slot, e->name.c_str());
         }
         case Expr::Call: {
+            if (e->name == "input") {
+                if (!e->args.empty()) TypeError(e, "input takes no arguments");
+                return LLVMBuildCall(builder_, read_line_, nullptr, 0, "line");
+            }
+            if (e->name == "to_int") {
+                if (e->args.size() != 1) TypeError(e, "to_int expects one argument");
+                if (TypeOf(e->args[0].get()) != Ty::Str)
+                    TypeError(e->args[0].get(), "to_int expects a string");
+                LLVMValueRef s = EmitExpr(e->args[0].get());
+                return LLVMBuildCall(builder_, to_int_, &s, 1, "n");
+            }
             if (e->name == "len") {
                 if (e->args.size() != 1) TypeError(e, "len expects one argument");
                 if (TypeOf(e->args[0].get()) != Ty::Str)
@@ -1372,6 +1392,8 @@ private:
     LLVMValueRef panic_ = nullptr;
     LLVMValueRef null_fail_ = nullptr;
     LLVMValueRef alloc_ = nullptr;
+    LLVMValueRef read_line_ = nullptr;
+    LLVMValueRef to_int_ = nullptr;
     LLVMValueRef str_len_ = nullptr;
     LLVMValueRef str_eq_ = nullptr;
     LLVMValueRef str_concat_ = nullptr;

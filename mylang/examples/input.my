@@ -1,0 +1,18 @@
+// input.my —— 输入：input() 读一行，to_int() 转整数
+// 配合 input.in 使用：
+//   mylang build input.my -o input.exe
+//   input.exe < input.in
+// 期望输出：
+//   hello, mylang
+//   42
+//   0            （再读一行时已到 EOF，input() 返回空串）
+
+let name: str = input();
+print("hello, " + name);
+
+let a: i64 = to_int(input());
+let b: i64 = to_int(input());
+print(a + b);
+
+let tail: str = input();
+print(len(tail));

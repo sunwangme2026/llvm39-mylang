@@ -20,6 +20,41 @@
 #define ML_API
 #endif
 
+// 前置声明：输入/拼接这两个函数在下面定义，但前面的代码要用
+static void* arena_alloc(size_t bytes);
+ML_API void mylang_panic(const char* msg);
+
+// ---------------------------------------------------------------- 编译器内建
+// MSVC 把这些当内部函数，定义前先取消内部函数标记
+#pragma function(memcpy, memset, memmove)
+// 生成的 exe 不链接 vcruntime，但 MSVC 会把复制/清零循环优化成 memcpy/memset 调用，
+// 于是符号没人提供。这里自己实现一份；用 volatile 写，避免又被识别成对自身的调用。
+void* memcpy(void* dst, const void* src, size_t n) {
+    volatile unsigned char* d = (volatile unsigned char*)dst;
+    const volatile unsigned char* s = (const volatile unsigned char*)src;
+    while (n--) *d++ = *s++;
+    return dst;
+}
+
+void* memset(void* dst, int value, size_t n) {
+    volatile unsigned char* d = (volatile unsigned char*)dst;
+    while (n--) *d++ = (unsigned char)value;
+    return dst;
+}
+
+void* memmove(void* dst, const void* src, size_t n) {
+    volatile unsigned char* d = (volatile unsigned char*)dst;
+    const volatile unsigned char* s = (const volatile unsigned char*)src;
+    if (d < s) {
+        while (n--) *d++ = *s++;
+    } else {
+        d += n;
+        s += n;
+        while (n--) *--d = *--s;
+    }
+    return dst;
+}
+
 // ---------------------------------------------------------------- 输出
 ML_API void mylang_print_i64(long long v) {
     printf("%lld\n", v);
@@ -44,6 +79,45 @@ ML_API void mylang_print_bool(int v) {
 ML_API void mylang_print_str(const char* s) {
     printf("%s\n", s ? s : "(null)");
     fflush(stdout);
+}
+
+// ---------------------------------------------------------------- 输入
+// 读一行（不含行尾），EOF 返回空串。缓冲区在 arena 里，和字符串统一管理。
+ML_API const char* mylang_read_line(void) {
+    static char buf[4096];
+    size_t len = 0;
+    int c = getchar();
+    if (c == EOF) return "";
+    while (c != EOF && c != '\n') {
+        if (len + 1 < sizeof(buf)) buf[len++] = (char)c;
+        c = getchar();
+    }
+    if (len > 0 && buf[len - 1] == '\r') --len;
+    char* out = (char*)arena_alloc(len + 1);
+    for (size_t i = 0; i < len; ++i) out[i] = buf[i];
+    out[len] = '\0';
+    return out;
+}
+
+// 十进制解析；失败直接报运行时错误
+ML_API long long mylang_to_int(const char* s) {
+    if (!s) mylang_panic("to_int: null string");
+    long long v = 0;
+    int sign = 1;
+    int digits = 0;
+    while (*s == ' ' || *s == '\t') ++s;
+    if (*s == '-' || *s == '+') {
+        if (*s == '-') sign = -1;
+        ++s;
+    }
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10 + (*s - '0');
+        ++s;
+        ++digits;
+    }
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') ++s;
+    if (digits == 0 || *s != '\0') mylang_panic("to_int: not an integer");
+    return sign * v;
 }
 
 // ---------------------------------------------------------------- 运行时错误

@@ -1,0 +1,15 @@
+// scanf.my —— 通过 extern fn 直接调用 C 的 scanf
+// 配合 scanf.in（内容：20 22）：
+//   scanf.exe < scanf.in
+// 期望输出：
+//   2            （scanf 返回成功匹配的项数）
+//   42           （20 + 22）
+
+extern fn scanf(fmt: str, ...) -> i32;
+
+let a: i64 = 0;
+let b: i64 = 0;
+
+let matched: i32 = scanf("%lld %lld", &a, &b);
+print(matched);
+print(a + b);

@@ -286,8 +286,14 @@ int mylang_printf_fwd(const char* fmt, ...) {
     return r;
 }
 
-int mylang_puts_fwd(const char* s) { return puts(s); }
-int mylang_putchar_fwd(int c) { return putchar(c); }
+int mylang_scanf_fwd(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    const int r = vscanf(fmt, ap);
+    va_end(ap);
+    return r;
+}
+
 void* mylang_malloc_fwd(size_t bytes) { return malloc(bytes); }
 void* mylang_realloc_fwd(void* p, size_t bytes) { return realloc(p, bytes); }
 void* mylang_calloc_fwd(size_t n, size_t size) { return calloc(n, size); }
